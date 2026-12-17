@@ -3,3 +3,4 @@ pillow
 google-genai
 moviepy<2.0.0
 numpy
+streamlit-drawable-canvas
