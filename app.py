@@ -6,8 +6,8 @@ from moviepy.editor import VideoFileClip
 import io, base64, json, tempfile
 
 st.set_page_config(page_title="인스타/쓰레드 4종 후킹 에디터", page_icon="✨", layout="wide")
-st.title("✨ 인스타/쓰레드 AI 4종 후킹 멘트 & 그림판 에디터")
-st.caption("사진 1장을 올리면 AI가 1~4순위 후킹 멘트를 각기 다르게 입힌 4가지 후보군을 한눈에 보여줍니다. 마음에 드는 후보를 직접 수정해 다운로드하세요!")
+st.title("✨ 인스타/쓰레드 AI 4종 후킹 멘트 & 에디터")
+st.caption("사진과 주제를 입력하면 AI가 1~4순위 맞춤형 후킹 멘트를 입힌 4가지 후보군을 만들어줍니다. 마음에 드는 후보를 직접 수정해 다운로드하세요!")
 
 GOOGLE_FONTS = {
     "1. 본고딕 굵게 (Noto Sans KR)": "Noto Sans KR", "2. 본명조 굵게 (Noto Serif KR)": "Noto Serif KR",
@@ -29,26 +29,21 @@ with st.sidebar:
     if "GEMINI_API_KEY" in st.secrets: st.success("✅ API 키 연결됨")
     ratio_opt = st.selectbox("출력 사이즈", ["4:5 세로형 피드 (1080x1350)", "9:16 릴스/쇼츠 (1080x1920)", "1:1 정사각형 피드 (1080x1080)"])
     tone_opt = st.selectbox("AI 문구 핵심 컨셉", ["초강력 자극 & 클릭 유도 (어그로/호기심)", "반전 스토리 & 궁금증 폭발", "감성 & 공감 자극형", "직설적 핵심 팩트 요약"])
-    
     st.divider()
     st.header("🎨 공통 텍스트 스타일")
     font_label = st.selectbox("한글 폰트 (20종)", list(GOOGLE_FONTS.keys()))
     font_family = GOOGLE_FONTS[font_label]
-    
     c1, c2 = st.columns(2)
     font_pt = c1.selectbox("글자 크기 (pt)", PT_SIZES, index=16)
     text_align = c2.selectbox("정렬", ["center", "left", "right"], format_func=lambda x: {"center":"가운데", "left":"왼쪽", "right":"오른쪽"}[x])
-    
     c3, c4, c5 = st.columns(3)
     text_color = c3.color_picker("글자색", "#FFFFFF")
     stroke_color = c4.color_picker("테두리", "#000000")
     bg_box_color = c5.color_picker("배경색", "#000000")
-    
     s1, s2, s3 = st.columns(3)
     is_bold = s1.checkbox("굵게(B)", value=True)
     is_italic = s2.checkbox("기울임(I)", value=False)
     is_underline = s3.checkbox("밑줄(U)", value=False)
-    
     fill_bg = st.checkbox("텍스트 배경 채우기", value=False)
     stroke_width = st.slider("테두리 굵기", 0, 15, 6)
 
@@ -57,9 +52,11 @@ def get_size(o): return (1080, 1350) if "4:5" in o else ((1080, 1080) if "1:1" i
 def make_editor_html(idx, b64_img, text_val, W, H, disp_w, disp_h):
     safe_text = json.dumps(text_val)
     font_style_str = f"{'italic ' if is_italic else ''}{'bold ' if is_bold else 'normal '}"
+    font_url = f"https://googleapis.com{font_family.replace(' ', '+')}:wght@400;700&display=swap"
     return f"""
-    <!DOCTYPE html><html><head><meta charset="utf-8"><style>
-      @import url('https://googleapis.com');
+    <!DOCTYPE html><html><head><meta charset="utf-8">
+    <link href="{font_url}" rel="stylesheet">
+    <style>
       body {{ margin:0; padding:0; display:flex; flex-direction:column; align-items:center; background:transparent; font-family:sans-serif; user-select:none; }}
       .wrap {{ position:relative; width:100%; max-width:{disp_w}px; aspect-ratio:{W}/{H}; border:2px solid #8A2BE2; border-radius:8px; overflow:hidden; background:#111; }}
       canvas {{ display:block; width:100%; height:100%; cursor:default; }}
@@ -151,6 +148,8 @@ def make_editor_html(idx, b64_img, text_val, W, H, disp_w, disp_h):
               ed.value = text; ed.style.display = 'block'; draw(true); ed.focus();
             }}
           }});
+            }}
+          }});
           function finishEdit() {{ text = ed.value; ed.style.display = 'none'; selected = true; draw(); }}
           ed.addEventListener('keydown', e => {{ if (e.key === 'Escape') finishEdit(); }});
           window.saveImg_{idx} = function() {{
@@ -180,20 +179,28 @@ if up:
         else:
             st.session_state["pi"] = Image.open(up)
 
-    col_top1, col_top2 = st.columns([1, 2])
+    col_top1, col_top2, col_top3 = st.columns([1, 2, 2])
     with col_top1:
         st.image(st.session_state["pi"], caption="원본 사진", width=160)
     with col_top2:
-        st.markdown("#### 👇 버튼을 누르면 AI가 사진에 가장 어울리는 자극적인 후킹 멘트 1~4순위를 생성합니다.")
-        if st.button("🚀 AI 후킹 멘트 4순위 생성 및 4종 후보 비교하기", type="primary"):
+        topic_input = st.text_area(
+            "📝 사진 주제 / 핵심 키워드 입력",
+            placeholder="예: 20대 여자 데일리룩 코디 추천, 성수동 웨이팅 맛집, 다이어트 식단 꿀팁 등\n(비워두면 AI가 사진만 보고 추천합니다)",
+            height=115
+        )
+    with col_top3:
+        st.markdown("#### 👇 주제와 사진에 맞는 1~4순위 멘트 생성")
+        if st.button("🚀 AI 후킹 멘트 4순위 생성 및 4종 후보 비교하기", type="primary", use_container_width=True):
             if not api_key:
                 st.error("왼쪽 사이드바에 Gemini API 키를 입력하세요.")
             else:
-                with st.spinner("AI가 사진을 분석해 서로 다른 4가지 스타일의 후킹 멘트를 생성 중입니다..."):
+                with st.spinner("AI가 사진과 주제를 분석해 4가지 후킹 멘트를 생성 중입니다..."):
                     try:
                         client = genai.Client(api_key=api_key)
+                        topic_guide = f"사용자가 입력한 게시물 핵심 주제/키워드: '{topic_input.strip()}'. 반드시 이 주제와 사진의 분위기를 결합해서 작성할 것." if topic_input.strip() else "사진의 시각적 분위기와 상황을 분석해서 작성할 것."
                         prompt = (
                             f"첨부된 이미지를 분석해서 인스타그램과 쓰레드에서 스크롤을 멈추게 할 자극적이고 매력적인 2줄 후킹 문구 4세트를 한국어로 작성해줘. "
+                            f"{topic_guide} "
                             f"핵심 컨셉: {tone_opt}. "
                             f"1순위(가장 강렬한 어그로/호기심 자극), 2순위(반전 스토리/궁금증 유발), 3순위(감성/공감 자극), 4순위(짧고 굵은 직설 팩트) 순서로 작성할 것. "
                             f"필수 조건: 각 문구는 한 줄당 공백 포함 13자 이내의 딱 2줄로 구성하고, 4개의 문구 세트는 반드시 '|||' 기호로만 구분해서 출력해. 번호(1., 2.), 따옴표, 부가 설명은 절대 쓰지 마."
