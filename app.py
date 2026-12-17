@@ -42,8 +42,9 @@ def get_size(o): return (1080, 1350) if "4:5" in o else ((1080, 1080) if "1:1" i
 
 @st.cache_resource
 def load_lama_model():
+    import torch
     from simple_lama_inpainting import SimpleLama
-    return SimpleLama()
+    return SimpleLama(device=torch.device("cpu"))
 
 def clean_existing_text(client, orig_img):
     """Gemini Vision으로 문구/워터마크 영역을 찾고 AI 복원 모델(LaMa)로 원본처럼 자연스럽게 제거"""
