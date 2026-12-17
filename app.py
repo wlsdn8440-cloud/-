@@ -168,10 +168,10 @@ if st.session_state.get("processed"):
             st.video(st.session_state["out_video_path"])
         with open(st.session_state["out_video_path"], "rb") as f:
                 st.download_button("📥 완성된 영상 다운로드 (MP4)", data=f.read(), file_name="insta_reels_edited.mp4", mime="video/mp4", type="primary")
-            else:
-                final_img = process_image(st.session_state["preview_image"], edited_text, t_size, py, px, d_pt, font_choice, color_choice)
-                st.image(final_img, use_container_width=True)
-                buf = io.BytesIO()
-                final_img.save(buf, format="JPEG", quality=95)
-                st.download_button("📥 완성된 사진 다운로드 (JPG)", data=buf.getvalue(), file_name="insta_edited_post.jpg", mime="image/jpeg", type="primary")
+                    else:
+                         final_img = process_image(st.session_state["preview_image"], edited_text, t_size, py, px, d_pt, font_choice, color_choice)
+                         st.image(final_img, use_container_width=True)
+                         buf = io.BytesIO()
+                         final_img.save(buf, format="JPEG", quality=95)
+                         st.download_button("📥 완성된 사진 다운로드 (JPG)", data=buf.getvalue(), file_name="insta_edited_post.jpg", mime="image/jpeg", type="primary")
 
