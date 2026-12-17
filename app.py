@@ -112,11 +112,12 @@ if uploaded_file is not None:
             st.session_state["preview_image"] = Image.fromarray(clip.get_frame(min(1.0, clip.duration / 2)))
             clip.close()
         else:
-            st.session_state["preview_image"] = Image.open(uploaded_file)
-        if is_vid:
-        st.video(st.session_state["temp_video_path"])
-    else:
-        st.image(st.session_state["preview_image"], caption="업로드된 원본 사진", width=300)
+        st.session_state["preview_image"] = Image.open(uploaded_file)
+            if is_vid:
+                st.video(st.session_state["temp_video_path"])
+            else:
+                st.image(st.session_state["preview_image"], caption="업로드된 원본 사진", width=300)
+
 
     if st.button("🚀 AI 후킹 문구 생성 및 자동 편집 실행", type="primary"):
         if not api_key: st.error("왼쪽 사이드바에 Google Gemini API 키를 먼저 입력해주세요!")
