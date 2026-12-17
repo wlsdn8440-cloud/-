@@ -41,32 +41,43 @@ with st.sidebar:
 def get_size(o): return (1080, 1350) if "4:5" in o else ((1080, 1080) if "1:1" in o else (1080, 1920))
 
 def clean_existing_text(client, orig_img):
-    """사진 속 기존 문구, 워터마크, 낙서를 주변 배경과 자연스럽게 합성해 제거"""
-    edit_prompt = (
-        "Remove all overlaid text, captions, subtitles, logos, watermarks, and handwritten scribbles from this image. "
-        "Seamlessly inpaint and reconstruct the areas behind the removed text and watermarks so they blend naturally with the surrounding skin, clothing, and background texture. "
-        "Keep the person's face, body, pose, lighting, and overall image quality identical to the original."
-    )
-    last_err = ""
-    for img_model in ["gemini-3.1-flash-image-preview", "gemini-2.5-flash-image", "gemini-3-pro-image-preview"]:
-        try:
-            res = client.models.generate_content(
-                model=img_model,
-                contents=[orig_img, edit_prompt],
-                config=types.GenerateContentConfig(response_modalities=["IMAGE"])
-            )
-            if res.candidates and res.candidates[0].content.parts:
-                for part in res.candidates[0].content.parts:
-                    if part.inline_data is not None:
-                        cleaned = Image.open(io.BytesIO(part.inline_data.data)).convert("RGB")
-                        cleaned = cleaned.resize(orig_img.size, Image.Resampling.LANCZOS)
-                        return cleaned, True
-        except Exception as e:
-            last_err = str(e)
-            continue
-    if last_err:
-        st.warning(f"⚠️ 이미지 문구 지우기 모델 호출 안내: {last_err}")
-    return orig_img, False
+    """Gemini Vision으로 문구/워터마크 위치를 정확히 찾고 OpenCV Inpainting으로 배경을 자연스럽게 복원"""
+    import cv2
+    try:
+        res = client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=[
+                orig_img,
+                "이 사진에 얹혀진 기존 자막, 문구, 워터마크, 낙서가 있는 영역의 바운딩 박스를 모두 찾아 JSON 배열로만 출력해. "
+                "형식: [[ymin, xmin, ymax, xmax], ...] (0~1000 정규화 좌표). 없으면 [] 만 출력. 설명 금지."
+            ]
+        )
+        raw_txt = res.text.strip().replace("```json", "").replace("```", "").strip()
+        boxes = json.loads(raw_txt)
+        if not boxes or not isinstance(boxes, list):
+            return orig_img, False
+
+        img_np = np.array(orig_img.convert("RGB"))
+        H, W, _ = img_np.shape
+        mask = np.zeros((H, W), dtype=np.uint8)
+        pad_x, pad_y = int(W * 0.015), int(H * 0.015)
+
+        for b in boxes:
+            if len(b) == 4:
+                ymin, xmin, ymax, xmax = b
+                x1 = max(0, int((xmin / 1000.0) * W) - pad_x)
+                y1 = max(0, int((ymin / 1000.0) * H) - pad_y)
+                x2 = min(W, int((xmax / 1000.0) * W) + pad_x)
+                y2 = min(H, int((ymax / 1000.0) * H) + pad_y)
+                cv2.rectangle(mask, (x1, y1), (x2, y2), 255, -1)
+
+        if np.count_nonzero(mask) == 0:
+            return orig_img, False
+
+        cleaned_np = cv2.inpaint(img_np, mask, inpaintRadius=5, flags=cv2.INPAINT_TELEA)
+        return Image.fromarray(cleaned_np), True
+    except Exception:
+        return orig_img, False
 
 def render_mp4_video(v_path, text_val, W, H, x_pct, y_pct, pt_val, f_label, t_col, s_col, b_col, fill_b, s_wid):
     clip = VideoFileClip(v_path)
