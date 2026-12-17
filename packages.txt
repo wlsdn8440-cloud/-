@@ -1,2 +1,8 @@
 ffmpeg
 fonts-nanum
+fonts-nanum-extra
+fonts-unfonts-core
+fonts-unfonts-extra
+fonts-baekmuk
+fonts-noto-cjk
+fonts-noto-cjk-extra
