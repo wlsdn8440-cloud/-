@@ -41,14 +41,21 @@ with st.sidebar:
 def get_size(o): return (1080, 1350) if "4:5" in o else ((1080, 1080) if "1:1" in o else (1080, 1920))
 
 @st.cache_resource
-def load_lama_model():
-    import torch
-    from simple_lama_inpainting import SimpleLama
-    return SimpleLama(device=torch.device("cpu"))
+def load_lama_cpu():
+    import torch, os, urllib.request
+    model_dir = os.path.expanduser("~/.cache/simple_lama")
+    os.makedirs(model_dir, exist_ok=True)
+    model_path = os.path.join(model_dir, "big-lama.pt")
+    if not os.path.exists(model_path):
+        url = "https://github.com"
+        urllib.request.urlretrieve(url, model_path)
+    model = torch.jit.load(model_path, map_location="cpu")
+    model.eval()
+    return model
 
 def clean_existing_text(client, orig_img):
-    """Gemini Vision으로 문구/워터마크 영역을 찾고 AI 복원 모델(LaMa)로 원본처럼 자연스럽게 제거"""
-    import cv2
+    """GPU 체크를 완전히 우회하여 CPU 전용 LaMa AI 모델로 문구·워터마크를 자연스럽게 제거"""
+    import cv2, torch
     try:
         res = client.models.generate_content(
             model="gemini-3.5-flash-lite",
@@ -64,26 +71,39 @@ def clean_existing_text(client, orig_img):
             return orig_img, False
 
         img_rgb = orig_img.convert("RGB")
-        W, H = img_rgb.size
-        mask = np.zeros((H, W), dtype=np.uint8)
-        pad_x, pad_y = int(W * 0.015), int(H * 0.015)
+        orig_w, orig_h = img_rgb.size
+        mask = np.zeros((orig_h, orig_w), dtype=np.uint8)
+        pad_x, pad_y = int(orig_w * 0.015), int(orig_h * 0.015)
 
         for b in boxes:
             if len(b) == 4:
                 ymin, xmin, ymax, xmax = b
-                x1 = max(0, int((xmin / 1000.0) * W) - pad_x)
-                y1 = max(0, int((ymin / 1000.0) * H) - pad_y)
-                x2 = min(W, int((xmax / 1000.0) * W) + pad_x)
-                y2 = min(H, int((ymax / 1000.0) * H) + pad_y)
+                x1 = max(0, int((xmin / 1000.0) * orig_w) - pad_x)
+                y1 = max(0, int((ymin / 1000.0) * orig_h) - pad_y)
+                x2 = min(orig_w, int((xmax / 1000.0) * orig_w) + pad_x)
+                y2 = min(orig_h, int((ymax / 1000.0) * orig_h) + pad_y)
                 if x2 > x1 and y2 > y1:
                     cv2.rectangle(mask, (x1, y1), (x2, y2), 255, -1)
 
         if np.count_nonzero(mask) == 0:
             return orig_img, False
 
-        lama = load_lama_model()
-        cleaned_img = lama(img_rgb, Image.fromarray(mask))
-        return cleaned_img.convert("RGB"), True
+        # LaMa 모델 입력 규격(8의 배수 해상도)으로 패딩 후 CPU 추론
+        pad_h = (8 - orig_h % 8) % 8
+        pad_w = (8 - orig_w % 8) % 8
+        img_np = np.pad(np.array(img_rgb), ((0, pad_h), (0, pad_w), (0, 0)), mode="reflect")
+        mask_np = np.pad(mask, ((0, pad_h), (0, pad_w)), mode="constant", constant_values=0)
+
+        img_t = torch.from_numpy(img_np).float().div(255.0).permute(2, 0, 1).unsqueeze(0)
+        mask_t = (torch.from_numpy(mask_np).float().div(255.0) > 0.5).float().unsqueeze(0).unsqueeze(0)
+
+        model = load_lama_cpu()
+        with torch.no_grad():
+            out_t = model(img_t, mask_t)
+
+        out_np = out_t[0].permute(1, 2, 0).clamp(0, 1).mul(255.0).byte().numpy()
+        out_np = out_np[:orig_h, :orig_w, :]
+        return Image.fromarray(out_np), True
     except Exception as e:
         st.warning(f"⚠️ AI 지우개 실행 중 안내: {e}")
         return orig_img, False
