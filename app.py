@@ -7,7 +7,6 @@ import io, base64, json, tempfile
 
 st.set_page_config(page_title="인스타/쓰레드 그림판 에디터", page_icon="✨", layout="centered")
 st.title("✨ 인스타/쓰레드 사진 & 릴스 직접 편집기")
-st.caption("사진 위 글씨를 더블클릭해 직접 타이핑하고, 모서리 핸들을 잡아 크기·위치·회전을 자유롭게 조절하세요!")
 
 GOOGLE_FONTS = {
     "1. 본고딕 굵게 (Noto Sans KR)": "Noto Sans KR",
@@ -40,10 +39,10 @@ with st.sidebar:
     tone_opt = st.selectbox("AI 문구 스타일", ["궁금증 유발 (클릭 유도)", "감성적이고 따뜻한 톤", "핵심 정보 요약 (꿀팁형)"])
     st.divider()
     st.header("🎨 텍스트 스타일")
-    font_label = st.selectbox("한글 웹폰트 (20종)", list(GOOGLE_FONTS.keys()))
+    font_label = st.selectbox("한글 폰트 (20종)", list(GOOGLE_FONTS.keys()))
     font_family = GOOGLE_FONTS[font_label]
     text_color = st.color_picker("글자 색상", "#FFFFFF")
-    stroke_color = st.color_picker("테두리(외곽선) 색상", "#000000")
+    stroke_color = st.color_picker("테두리 색상", "#000000")
     stroke_width = st.slider("테두리 굵기", 0, 15, 6)
 
 def get_size(o): return (1080, 1350) if "4:5" in o else ((1080, 1080) if "1:1" in o else (1080, 1920))
@@ -62,7 +61,7 @@ if up:
             clip.close()
         else:
             st.session_state["pi"] = Image.open(up)
-    st.image(st.session_state["pi"], caption="원본 미리보기", width=260)
+    st.image(st.session_state["pi"], caption="원본 미리보기", width=240)
 
     if st.button("🚀 AI 후킹 문구 생성 및 그림판 에디터 열기", type="primary"):
         if not api_key: st.error("API 키를 입력하세요.")
@@ -80,79 +79,194 @@ if st.session_state.get("proc"):
     W, H = get_size(ratio_opt)
     disp_w = 500
     disp_h = int(disp_w * (H / W))
-    scale_mult = W / disp_w
     
     bg_img = ImageOps.fit(st.session_state["pi"], (W, H), method=Image.Resampling.LANCZOS).convert("RGB")
     buf = io.BytesIO()
     bg_img.save(buf, format="JPEG", quality=92)
     b64_img = base64.b64encode(buf.getvalue()).decode()
-    
     safe_text = json.dumps(st.session_state["ht"])
-    font_url_name = font_family.replace(" ", "+")
     
     editor_html = f"""
     <!DOCTYPE html>
     <html>
     <head>
-    <link href="https://googleapis.com{font_url_name}:wght@400;700&display=swap" rel="stylesheet">
-    <script src="https://cloudflare.com"></script>
+    <meta charset="utf-8">
     <style>
-      body {{ margin: 0; padding: 0; display: flex; flex-direction: column; align-items: center; background: transparent; font-family: sans-serif; }}
-      .canvas-container {{ border: 2px solid #8A2BE2; border-radius: 8px; overflow: hidden; box-shadow: 0 4px 15px rgba(0,0,0,0.3); }}
-      .toolbar {{ margin-top: 12px; display: flex; gap: 10px; }}
-      button {{ background: #FF4B4B; color: white; border: none; padding: 10px 20px; border-radius: 6px; font-size: 15px; font-weight: bold; cursor: pointer; }}
-      button:hover {{ background: #FF2B2B; }}
-      .tip {{ color: #CCCCCC; font-size: 13px; margin-bottom: 8px; }}
+      @import url('https://googleapis.com');
+      body {{ margin:0; padding:0; display:flex; flex-direction:column; align-items:center; background:transparent; font-family:sans-serif; user-select:none; }}
+      .tip {{ color:#DDD; font-size:13px; margin-bottom:8px; text-align:center; }}
+      .wrap {{ position:relative; width:{disp_w}px; height:{disp_h}px; border:2px solid #8A2BE2; border-radius:8px; overflow:hidden; background:#111; }}
+      canvas {{ display:block; width:100%; height:100%; cursor:default; }}
+      #inlineEditor {{ position:absolute; display:none; background:rgba(0,0,0,0.65); color:{text_color}; border:2px dashed #00A8FF; outline:none; text-align:center; font-weight:bold; resize:none; overflow:hidden; z-index:10; line-height:1.25; padding:4px; }}
+      .btn-bar {{ margin-top:12px; }}
+      button {{ background:#FF4B4B; color:#fff; border:none; padding:11px 22px; border-radius:6px; font-size:15px; font-weight:bold; cursor:pointer; }}
+      button:hover {{ background:#E03E3E; }}
     </style>
     </head>
     <body>
-      <div class="tip">💡 <b>글씨 더블클릭:</b> 내용 직접 수정 &nbsp;|&nbsp; <b>모서리 점 드래그:</b> 크기·폭 조절 &nbsp;|&nbsp; <b>상단 핸들:</b> 회전</div>
-      <canvas id="c" width="{disp_w}" height="{disp_h}"></canvas>
-      <div class="toolbar">
-        <button onclick="downloadHighRes()">📥 편집 완료된 고화질 사진 다운로드 (JPG)</button>
+      <div class="tip">💡 <b>글씨 드래그:</b> 위치 이동 &nbsp;|&nbsp; <b>모서리 네모 점:</b> 크기 조절 &nbsp;|&nbsp; <b>더블클릭:</b> 글자 직접 수정</div>
+      <div class="wrap">
+        <canvas id="cv" width="{W}" height="{H}"></canvas>
+        <textarea id="inlineEditor"></textarea>
+      </div>
+      <div class="btn-bar">
+        <button onclick="saveImg()">📥 편집 완료된 고화질 사진 다운로드 (JPG)</button>
       </div>
       <script>
-        const canvas = new fabric.Canvas('c', {{ preserveObjectStacking: true }});
-        fabric.Image.fromURL('data:image/jpeg;base64,{b64_img}', function(img) {{
-          img.scaleToWidth({disp_w});
-          canvas.setBackgroundImage(img, canvas.renderAll.bind(canvas));
-        }});
+        const cv = document.getElementById('cv');
+        const ctx = cv.getContext('2d');
+        const ed = document.getElementById('inlineEditor');
+        const W = {W}, H = {H}, scaleRatio = {disp_w} / W;
         
-        const textbox = new fabric.Textbox({safe_text}, {{
-          left: {disp_w * 0.08},
-          top: {disp_h * 0.72},
-          width: {disp_w * 0.84},
-          fontSize: 34,
-          fontFamily: '{font_family}',
-          fontWeight: 'bold',
-          fill: '{text_color}',
-          stroke: '{stroke_color}',
-          strokeWidth: {stroke_width * 0.5},
-          paintFirst: 'stroke',
-          textAlign: 'center',
-          borderColor: '#00A8FF',
-          cornerColor: '#FFFFFF',
-          cornerStrokeColor: '#00A8FF',
-          cornerSize: 10,
-          transparentCorners: false,
-          borderDashArray: [4, 4]
-        }});
+        let text = {safe_text};
+        let box = {{ x: W*0.08, y: H*0.72, w: W*0.84, h: H*0.18 }};
+        let selected = true, mode = null, startX = 0, startY = 0, origBox = null;
         
-        document.fonts.ready.then(function() {{
-          canvas.add(textbox);
-          canvas.setActiveObject(textbox);
-          canvas.renderAll();
-        }});
+        const bg = new Image();
+        bg.onload = () => {{ draw(); }};
+        bg.src = 'data:image/jpeg;base64,{b64_img}';
         
-        function downloadHighRes() {{
-          canvas.discardActiveObject();
-          canvas.renderAll();
-          const dataURL = canvas.toDataURL({{ format: 'jpeg', quality: 0.95, multiplier: {scale_mult} }});
-          const link = document.createElement('a');
-          link.download = 'insta_edited_post.jpg';
-          link.href = dataURL;
-          link.click();
+        function getFontSize() {{
+          const lines = text.split('\\n');
+          const maxLen = Math.max(...lines.map(l => l.length), 1);
+          const byW = (box.w * 0.92) / (maxLen * 0.95);
+          const byH = (box.h * 0.85) / (lines.length * 1.25);
+          return Math.max(24, Math.min(byW, byH, 160));
         }}
+        
+        function draw(hideBox=false) {{
+          ctx.clearRect(0, 0, W, H);
+          if (bg.complete) ctx.drawImage(bg, 0, 0, W, H);
+          
+          const fs = getFontSize();
+          ctx.font = `bold ${{fs}}px "{font_family}", sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.lineJoin = 'round';
+          ctx.lineWidth = {stroke_width} * 2;
+          ctx.strokeStyle = '{stroke_color}';
+          ctx.fillStyle = '{text_color}';
+          
+          const lines = text.split('\\n');
+          const lh = fs * 1.25;
+          const totalH = lines.length * lh;
+          const startTy = box.y + (box.h - totalH)/2 + lh/2;
+          
+          lines.forEach((line, i) => {{
+            const ty = startTy + i * lh;
+            if ({stroke_width} > 0) ctx.strokeText(line, box.x + box.w/2, ty);
+            ctx.fillText(line, box.x + box.w/2, ty);
+          }});
+          
+          if (selected && !hideBox && ed.style.display !== 'block') {{
+            ctx.save();
+            ctx.strokeStyle = '#00A8FF';
+            ctx.lineWidth = 4;
+            ctx.setLineDash([12, 8]);
+            ctx.strokeRect(box.x, box.y, box.w, box.h);
+            ctx.setLineDash([]);
+            
+            const hs = 22;
+            const pts = [
+              [box.x, box.y], [box.x+box.w/2, box.y], [box.x+box.w, box.y],
+              [box.x, box.y+box.h/2], [box.x+box.w, box.y+box.h/2],
+              [box.x, box.y+box.h], [box.x+box.w/2, box.y+box.h], [box.x+box.w, box.y+box.h]
+            ];
+            pts.forEach(([px, py]) => {{
+              ctx.fillStyle = '#FFFFFF';
+              ctx.fillRect(px - hs/2, py - hs/2, hs, hs);
+              ctx.strokeRect(px - hs/2, py - hs/2, hs, hs);
+            }});
+            ctx.restore();
+          }}
+        }}
+        
+        function getPos(e) {{
+          const r = cv.getBoundingClientRect();
+          return {{ x: (e.clientX - r.left) * (W / r.width), y: (e.clientY - r.top) * (H / r.height) }};
+        }}
+        
+        function hitTest(p) {{
+          const hs = 36;
+          const handles = {{
+            nw: [box.x, box.y], n: [box.x+box.w/2, box.y], ne: [box.x+box.w, box.y],
+            w: [box.x, box.y+box.h/2], e: [box.x+box.w, box.y+box.h/2],
+            sw: [box.x, box.y+box.h], s: [box.x+box.w/2, box.y+box.h], se: [box.x+box.w, box.y+box.h]
+          }};
+          for (const [k, [hx, hy]] of Object.entries(handles)) {{
+            if (Math.abs(p.x - hx) <= hs && Math.abs(p.y - hy) <= hs) return k;
+          }}
+          if (p.x >= box.x && p.x <= box.x+box.w && p.y >= box.y && p.y <= box.y+box.h) return 'move';
+          return null;
+        }}
+        
+        cv.addEventListener('mousedown', e => {{
+          if (ed.style.display === 'block') finishEdit();
+          const p = getPos(e);
+          const hit = hitTest(p);
+          if (hit) {{
+            selected = true; mode = hit; startX = p.x; startY = p.y; origBox = {{...box}};
+          }} else {{
+            selected = false;
+          }}
+          draw();
+        }});
+        window.addEventListener('mousemove', e => {{
+        }});
+        
+        window.addEventListener('mousemove', e => {{
+          const p = getPos(e);
+          if (!mode) {{
+            const h = hitTest(p);
+            cv.style.cursor = h === 'move' ? 'move' : (h ? 'nwse-resize' : 'default');
+            return;
+          }}
+          const dx = p.x - startX, dy = p.y - startY;
+          if (mode === 'move') {{ box.x = origBox.x + dx; box.y = origBox.y + dy; }}
+          if (mode.includes('e')) box.w = Math.max(120, origBox.w + dx);
+          if (mode.includes('s')) box.h = Math.max(80, origBox.h + dy);
+          if (mode.includes('w')) {{ const nw = Math.max(120, origBox.w - dx); box.x = origBox.x + (origBox.w - nw); box.w = nw; }}
+          if (mode.includes('n')) {{ const nh = Math.max(80, origBox.h - dy); box.y = origBox.y + (origBox.h - nh); box.h = nh; }}
+          draw();
+        }});
+        
+        window.addEventListener('mouseup', () => {{ mode = null; }});
+        
+        cv.addEventListener('dblclick', e => {{
+          const p = getPos(e);
+          if (hitTest(p)) {{
+            const fsDisp = getFontSize() * scaleRatio;
+            ed.style.left = (box.x * scaleRatio) + 'px';
+            ed.style.top = (box.y * scaleRatio) + 'px';
+            ed.style.width = (box.w * scaleRatio) + 'px';
+            ed.style.height = (box.h * scaleRatio) + 'px';
+            ed.style.fontSize = fsDisp + 'px';
+            ed.style.fontFamily = `"{font_family}", sans-serif`;
+            ed.value = text;
+            ed.style.display = 'block';
+            draw(true);
+            ed.focus();
+          }}
+        }});
+        
+        function finishEdit() {{
+          text = ed.value;
+          ed.style.display = 'none';
+          selected = true;
+          draw();
+        }}
+        ed.addEventListener('keydown', e => {{ if (e.key === 'Escape') finishEdit(); }});
+        
+        function saveImg() {{
+          if (ed.style.display === 'block') finishEdit();
+          draw(true);
+          const a = document.createElement('a');
+          a.download = 'insta_edited_post.jpg';
+          a.href = cv.toDataURL('image/jpeg', 0.95);
+          a.click();
+          draw(false);
+        }}
+        document.fonts.ready.then(() => draw());
       </script>
     </body>
     </html>
