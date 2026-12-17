@@ -10,7 +10,11 @@ st.set_page_config(page_title="인스타/쓰레드 자동 편집 콘솔", page_i
 st.title("✨ 인스타/쓰레드 사진 & 릴스 자동 생성기")
 st.caption("사진 위 원하는 곳에 마우스로 네모 박스를 드래그해 그리면 그 위치와 크기에 맞춰 자막이 자동 배치됩니다!")
 
-N, U, B, O = "/usr/share/fonts/truetype/nanum/", "/usr/share/fonts/truetype/unfonts-", "/usr/share/fonts/truetype/baekmuk/", "/usr/share/fonts/opentype/noto/"
+N = "/usr/share/fonts/truetype/nanum/"
+U = "/usr/share/fonts/truetype/unfonts-"
+B = "/usr/share/fonts/truetype/baekmuk/"
+O = "/usr/share/fonts/opentype/noto/"
+
 FONT_MAP = {
     "1. 둥근고딕 Bold": N+"NanumSquareRoundB.ttf", "2. 둥근고딕 극굵게": N+"NanumSquareRoundEB.ttf", "3. 둥근고딕 기본": N+"NanumSquareRoundR.ttf",
     "4. 나눔고딕 Bold": N+"NanumGothicBold.ttf", "5. 나눔고딕 극굵게": N+"NanumGothicExtraBold.ttf", "6. 나눔고딕 기본": N+"NanumGothic.ttf",
@@ -161,13 +165,5 @@ if st.session_state.get("processed"):
                 with st.spinner("영상 렌더링 중... (약 15~30초 소요)"):
                     st.session_state["out_video_path"] = process_video(st.session_state["temp_video_path"], st.session_state["preview_image"], edited_text, t_size, py, px, d_pt, font_choice, color_choice)
                     st.session_state["video_rendered"] = True
-                    st.video(st.session_state["out_video_path"])
-                with open(st.session_state["out_video_path"], "rb") as f:
-                        st.download_button("📥 완성된 영상 다운로드 (MP4)", data=f.read(), file_name="insta_reels_edited.mp4", mime="video/mp4", type="primary")
-             else:
-                 final_img = process_image(st.session_state["preview_image"], edited_text, t_size, py, px, d_pt, font_choice, color_choice)
-                 st.image(final_img, use_container_width=True)
-                 buf = io.BytesIO()
-                 final_img.save(buf, format="JPEG", quality=95)
-                 st.download_button("📥 완성된 사진 다운로드 (JPG)", data=buf.getvalue(), file_name="insta_edited_post.jpg", mime="image/jpeg", type="primary")
-
+            st.video(st.session_state["out_video_path"])
+            with open(st.session_state["out_video_path"], "rb") as f:
