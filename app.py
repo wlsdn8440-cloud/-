@@ -1,12 +1,13 @@
-import streamlit as st
-import streamlit.components.v1 as components
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from google import genai
 from moviepy.editor import VideoFileClip, ImageClip, CompositeVideoClip
 import numpy as np
 import io, base64, json, tempfile, os, textwrap
 
+Image.ANTIALIAS = Image.Resampling.LANCZOS
+
 st.set_page_config(page_title="인스타/쓰레드 4종 후킹 에디터", page_icon="✨", layout="wide")
+
 st.title("✨ 인스타/쓰레드 AI 4종 후킹 멘트 & 에디터")
 st.caption("사진이나 움짤/짧은 영상을 올리면 AI가 1~4순위 맞춤형 후킹 멘트를 입힌 4가지 후보군을 만들어줍니다.")
 
