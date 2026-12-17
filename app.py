@@ -5,13 +5,12 @@ from google import genai
 from google.genai import types
 from moviepy.editor import VideoFileClip, ImageClip, CompositeVideoClip
 import numpy as np
-import io, base64, json, tempfile, os, textwrap
+import io, base64, json, tempfile, os, textwrap, re, urllib.request
 
 Image.ANTIALIAS = Image.Resampling.LANCZOS
 
-st.set_page_config(page_title="인스타/쓰레드 4종 후킹 에디터", page_icon="✨", layout="wide")
-st.title("✨ 인스타/쓰레드 AI 4종 후킹 멘트 & 에디터")
-st.caption("사진 속 기존 문구·낙서를 자연스럽게 지우고, 새로운 1~4순위 후킹 멘트를 입혀 고화질로 추출합니다.")
+st.set_page_config(page_title="인스타/쓰레드 4종 후킹 에디터 & 랭킹 보드", page_icon="✨", layout="wide")
+st.title("✨ 인스타/쓰레드 AI 4종 후킹 에디터 & 트렌드 랭킹 보드")
 
 GOOGLE_FONTS = {
     "1. 본고딕 굵게 (Noto Sans KR)": "Noto Sans KR", "2. 본명조 굵게 (Noto Serif KR)": "Noto Serif KR",
@@ -30,19 +29,17 @@ N = "/usr/share/fonts/truetype/nanum/"
 
 with st.sidebar:
     st.header("⚙️ 기본 설정")
-    api_key = st.secrets["GEMINI_API_KEY"] if "GEMINI_API_KEY" in st.secrets else st.text_input("Gemini API 키", type="password")
+    api_key = st.secrets["GEMINI_API_KEY"] if "GEMINI_API_KEY" in st.secrets else st.text_input("Google API 키 (Gemini/YouTube 공용)", type="password")
     if "GEMINI_API_KEY" in st.secrets: st.success("✅ API 키 연결됨")
     ratio_opt = st.selectbox("출력 사이즈", ["4:5 세로형 피드 (1080x1350)", "9:16 릴스/쇼츠 (1080x1920)", "1:1 정사각형 피드 (1080x1080)"])
     tone_opt = st.selectbox("AI 문구 핵심 컨셉", ["초강력 자극 & 클릭 유도 (어그로/호기심)", "반전 스토리 & 궁금증 폭발", "감성 & 공감 자극형", "직설적 핵심 팩트 요약"])
     st.divider()
     st.header("🧹 이미지 클린업")
-    auto_clean_text = st.checkbox("기존 문구/낙서 자동 지우기", value=True, help="사진에 이미 적힌 자막·낙서·워터마크를 배경 결에 맞춰 자연스럽게 제거합니다.")
-
-def get_size(o): return (1080, 1350) if "4:5" in o else ((1080, 1080) if "1:1" in o else (1080, 1920))
+    auto_clean_text = st.checkbox("기존 문구/낙서 자동 지우기", value=True, help="LaMa AI 지우개 모델로 사진 속 기존 자막·워터마크를 감쪽같이 제거합니다.")
 
 @st.cache_resource
 def load_lama_cpu():
-    import torch, os, re, inspect, urllib.request
+    import torch, inspect
     import simple_lama_inpainting.models.model as lama_mod
     src = inspect.getsource(lama_mod)
     match = re.search(r'https://[^\s"\']+big-lama\.pt', src)
@@ -59,7 +56,6 @@ def load_lama_cpu():
     return model
 
 def clean_existing_text(client, orig_img):
-    """GPU 체크를 완전히 우회하여 CPU 전용 LaMa AI 모델로 문구·워터마크를 자연스럽게 제거"""
     import cv2, torch
     try:
         res = client.models.generate_content(
@@ -93,7 +89,6 @@ def clean_existing_text(client, orig_img):
         if np.count_nonzero(mask) == 0:
             return orig_img, False
 
-        # LaMa 모델 입력 규격(8의 배수 해상도)으로 패딩 후 CPU 추론
         pad_h = (8 - orig_h % 8) % 8
         pad_w = (8 - orig_w % 8) % 8
         img_np = np.pad(np.array(img_rgb), ((0, pad_h), (0, pad_w), (0, 0)), mode="reflect")
@@ -112,6 +107,8 @@ def clean_existing_text(client, orig_img):
     except Exception as e:
         st.warning(f"⚠️ AI 지우개 실행 중 안내: {e}")
         return orig_img, False
+
+def get_size(o): return (1080, 1350) if "4:5" in o else ((1080, 1080) if "1:1" in o else (1080, 1920))
 
 def render_mp4_video(v_path, text_val, W, H, x_pct, y_pct, pt_val, f_label, t_col, s_col, b_col, fill_b, s_wid):
     clip = VideoFileClip(v_path)
@@ -175,52 +172,6 @@ def make_unified_editor(idx, is_vid, media_b64, text_val, W, H, disp_w, f_fam, f
           <span style="color:#aaa;font-size:11px;">pt</span>
           <button onclick="chgPt_{idx}(4)">+</button>
         </div>
-        <canvas id="cv_{idx}" width="{W}" height="{H}"></canvas>
-        <textarea id="ed_{idx}"></textarea>
-      </div>
-      {btn_html}
-      <div id="info_{idx}"></div>
-      <script>
-        (function() {{
-          const cv = document.getElementById('cv_{idx}'), ctx = cv.getContext('2d'), ed = document.getElementById('ed_{idx}'), tb = document.getElementById('tb_{idx}'), ptIn = document.getElementById('pt_{idx}'), info = document.getElementById('info_{idx}');
-          const W = {W}, H = {H}, isVid = {'true' if is_vid else 'false'}, mEl = document.getElementById('bg_{idx}');
-          let text = {safe_text}, box = {{ x: W*0.06, y: H*0.72, w: W*0.88, h: H*0.18 }}, curPt = {f_pt};
-          let sel = false, mode = null, sx = 0, sy = 0, oBox = null;
-
-          function updateInfo() {{
-            if (!isVid) return;
-            const xp = Math.round(((box.x + box.w/2)/W)*100);
-            const yp = Math.round(((box.y + box.h/2)/H)*100);
-            info.textContent = `현재 좌표: 가로 ${{xp}}% · 세로 ${{yp}}% · 크기 ${{curPt}}pt (아래 MP4 추출에 동일 입력)`;
-          }}
-          function getPx() {{ return Math.max(16, curPt * 1.45); }}
-          function syncEd() {{
-            if (ed.style.display !== 'block') return;
-            const sr = cv.getBoundingClientRect().width / W;
-            ed.style.left = ((box.x+8)*sr)+'px'; ed.style.top = ((box.y+8)*sr)+'px';
-            ed.style.width = ((box.w-16)*sr)+'px'; ed.style.height = ((box.h-16)*sr)+'px';
-            ed.style.fontSize = (getPx()*sr)+'px'; ed.style.fontFamily = `"{f_fam}", sans-serif`;
-          }}
-          window.setPt_{idx} = function(v) {{ curPt = Math.max(10, Math.min(200, Number(v) || 10)); ptIn.value = curPt; syncEd(); updateInfo(); if (!isVid) draw(); }};
-          window.chgPt_{idx} = function(d) {{ setPt_{idx}(curPt + d); }};
-          function openEd() {{ ed.value = text; ed.style.display = 'block'; tb.style.display = 'flex'; syncEd(); ed.focus(); ed.select(); if (!isVid) draw(); }}
-          function closeEd() {{ if (ed.style.display === 'block') {{ text = ed.value; ed.style.display = 'none'; }} tb.style.display = 'none'; sel = false; if (!isVid) draw(); }}
-
-          function draw(hide=false) {{
-            ctx.clearRect(0, 0, W, H);
-            const mw = isVid ? mEl.videoWidth : mEl.naturalWidth, mh = isVid ? mEl.videoHeight : mEl.naturalHeight;
-            if (mw && mh) {{
-              const tr = W/H, mr = mw/mh;
-              let rx=0, ry=0, rw=mw, rh=mh;
-              if (mr > tr) {{ rw = mh*tr; rx = (mw-rw)/2; }} else {{ rh = mw/tr; ry = (mh-rh)/2; }}
-              ctx.drawImage(mEl, rx, ry, rw, rh, 0, 0, W, H);
-            }}
-            if ({'true' if fill_b else 'false'}) {{ ctx.fillStyle = '{b_col}'; ctx.fillRect(box.x, box.y, box.w, box.h); }}
-            if (ed.style.display !== 'block') {{
-              const fs = getPx();
-              ctx.font = `bold ${{fs}}px "{f_fam}", sans-serif`;
-              ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
-              ctx.lineWidth = {s_wid}*2; ctx.strokeStyle = '{s_col}'; ctx.fillStyle = '{t_col}';
               const lines = text.split('\\n'), lh = fs*1.25, sty = box.y + (box.h - lines.length*lh)/2 + lh/2;
               lines.forEach((l, i) => {{
                 const ty = sty + i*lh;
@@ -286,107 +237,189 @@ def make_unified_editor(idx, is_vid, media_b64, text_val, W, H, disp_w, f_fam, f
     </body></html>
     """
 
-up = st.file_uploader("사진 또는 움짤/짧은 영상 업로드 (JPG, PNG, GIF, MP4, MOV)", type=["jpg", "jpeg", "png", "webp", "gif", "mp4", "mov"])
-if up:
-    ext = up.name.split(".")[-1].lower()
-    is_vid = ext in ["mp4", "mov", "gif"]
-    if st.session_state.get("lf") != up.name:
-        raw = up.read()
-        st.session_state.update({"proc": False, "lf": up.name, "is_vid": is_vid, "mp4_bytes": {}, "cleaned_done": False})
-        if is_vid:
-            tf = tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}")
-            tf.write(raw)
-            clip = VideoFileClip(tf.name)
-            st.session_state["pi"] = Image.fromarray(clip.get_frame(min(1.0, clip.duration / 2)))
-            if ext == "gif":
-                mt = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4")
-                clip.write_videofile(mt.name, codec="libx264", fps=24, preset="ultrafast", logger=None)
-                st.session_state["vp"] = mt.name
-                with open(mt.name, "rb") as f:
-                    st.session_state["mb64"] = base64.b64encode(f.read()).decode()
-            else:
-                st.session_state["vp"] = tf.name
-                st.session_state["mb64"] = base64.b64encode(raw).decode()
-            clip.close()
-        else:
-            im = Image.open(io.BytesIO(raw)).convert("RGB")
-            st.session_state["orig_pi"] = im
-            st.session_state["pi"] = im
-            b = io.BytesIO()
-            im.save(b, format="JPEG", quality=92)
-            st.session_state["mb64"] = base64.b64encode(b.getvalue()).decode()
+def fetch_youtube_shorts_ranking(yt_api_key, region="KR"):
+    """YouTube Data API v3로 인기 급상승 중 쇼츠(60초 이하) 조회수 순위 수집"""
+    def parse_sec(dur):
+        m = re.match(r'PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?', dur)
+        if not m: return 999
+        return int(m.group(1) or 0)*3600 + int(m.group(2) or 0)*60 + int(m.group(3) or 0)
 
-    c1, c2, c3 = st.columns([1, 2, 2])
-    with c1:
-        st.image(st.session_state["pi"], caption="클린업 완료 이미지" if st.session_state.get("cleaned_done") else "업로드된 미디어", width=160)
-    with c2:
-        topic = st.text_area("📝 사진/영상 주제 / 핵심 키워드 입력", placeholder="예: 피부관리샵인데 마사지인지 고문인지, 성수동 맛집 등", height=115)
-    with c3:
-        st.markdown("#### 👇 주제와 장면에 맞는 1~4순위 멘트 생성")
-        if st.button("🚀 기존 문구 지우기 & AI 후킹 멘트 4순위 생성", type="primary", use_container_width=True):
+    url = f"https://googleapis.com{region}&maxResults=50&key={yt_api_key}"
+    req = urllib.request.urlopen(url, timeout=10)
+    data = json.loads(req.read().decode("utf-8"))
+    shorts = []
+    for item in data.get("items", []):
+        sec = parse_sec(item["contentDetails"]["duration"])
+        if sec <= 65:
+            views = int(item["statistics"].get("viewCount", 0))
+            shorts.append({
+                "title": item["snippet"]["title"],
+                "channel": item["snippet"]["channelTitle"],
+                "views": views,
+                "url": f"https://youtube.com{item['id']}"
+            })
+    shorts.sort(key=lambda x: x["views"], reverse=True)
+    return shorts[:15]
+
+tab_editor, tab_ranking = st.tabs(["✨ 4종 후킹 에디터", "🔥 쇼츠 & 릴스 조회수 랭킹 보드"])
+
+with tab_editor:
+    up = st.file_uploader("사진 또는 움짤/짧은 영상 업로드 (JPG, PNG, GIF, MP4, MOV)", type=["jpg", "jpeg", "png", "webp", "gif", "mp4", "mov"])
+    if up:
+        ext = up.name.split(".")[-1].lower()
+        is_vid = ext in ["mp4", "mov", "gif"]
+        if st.session_state.get("lf") != up.name:
+            raw = up.read()
+            st.session_state.update({"proc": False, "lf": up.name, "is_vid": is_vid, "mp4_bytes": {}, "cleaned_done": False})
+            if is_vid:
+                tf = tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}")
+                tf.write(raw)
+                clip = VideoFileClip(tf.name)
+                st.session_state["pi"] = Image.fromarray(clip.get_frame(min(1.0, clip.duration / 2)))
+                if ext == "gif":
+                    mt = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4")
+                    clip.write_videofile(mt.name, codec="libx264", fps=24, preset="ultrafast", logger=None)
+                    st.session_state["vp"] = mt.name
+                    with open(mt.name, "rb") as f: st.session_state["mb64"] = base64.b64encode(f.read()).decode()
+                else:
+                    st.session_state["vp"] = tf.name
+                    st.session_state["mb64"] = base64.b64encode(raw).decode()
+                clip.close()
+            else:
+                im = Image.open(io.BytesIO(raw)).convert("RGB")
+                st.session_state["orig_pi"] = im
+                st.session_state["pi"] = im
+                b = io.BytesIO()
+                im.save(b, format="JPEG", quality=92)
+                st.session_state["mb64"] = base64.b64encode(b.getvalue()).decode()
+
+        c1, c2, c3 = st.columns([1, 2, 2])
+        with c1:
+            st.image(st.session_state["pi"], caption="클린업 완료 이미지" if st.session_state.get("cleaned_done") else "업로드된 미디어", width=160)
+        with c2:
+            topic = st.text_area("📝 사진/영상 주제 / 핵심 키워드 입력", placeholder="예: 피부관리샵인데 마사지인지 고문인지, 성수동 맛집 등", height=115)
+        with c3:
+            st.markdown("#### 👇 주제와 장면에 맞는 1~4순위 멘트 생성")
+            if st.button("🚀 기존 문구 지우기 & AI 후킹 멘트 4순위 생성", type="primary", use_container_width=True):
+                if not api_key:
+                    st.error("왼쪽 사이드바에 API 키를 입력하세요.")
+                else:
+                    client = genai.Client(api_key=api_key)
+                    if not st.session_state["is_vid"] and auto_clean_text:
+                        with st.spinner("LaMa AI 지우개 모델이 기존 문구·워터마크를 감쪽같이 제거 중입니다..."):
+                            cleaned_img, was_cleaned = clean_existing_text(client, st.session_state["orig_pi"])
+                            st.session_state["pi"] = cleaned_img
+                            st.session_state["cleaned_done"] = was_cleaned
+                            b = io.BytesIO()
+                            cleaned_img.save(b, format="JPEG", quality=92)
+                            st.session_state["mb64"] = base64.b64encode(b.getvalue()).decode()
+
+                    with st.spinner("AI가 장면을 분석해 4가지 후킹 멘트를 생성 중입니다..."):
+                        try:
+                            tg = f"핵심 주제: '{topic.strip()}'. 반드시 이 주제와 장면 분위기를 결합할 것." if topic.strip() else "장면 분위기를 분석할 것."
+                            prompt = f"첨부된 이미지를 분석해 인스타/쓰레드에서 스크롤을 멈추게 할 자극적인 2줄 후킹 문구 4세트를 한국어로 작성해줘. {tg} 컨셉: {tone_opt}. 1순위(최고 어그로/호기심), 2순위(반전/궁금증), 3순위(공감/감성), 4순위(직설 팩트) 순으로 한 줄 13자 이내 딱 2줄씩 작성하고, 4세트는 반드시 '|||'로만 구분해 출력해. 번호/따옴표 금지."
+                            res = client.models.generate_content(model="gemini-3.5-flash-lite", contents=[st.session_state["pi"], prompt])
+                            parts = [p.strip() for p in res.text.strip().split("|||") if p.strip()]
+                            while len(parts) < 4: parts.append("지금 확인 안 하면\n진짜 후회할 장면!")
+                            st.session_state.update({"hooks": parts[:4], "proc": True, "mp4_bytes": {}})
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"오류: {e}")
+
+    if st.session_state.get("proc"):
+        st.divider()
+        if st.session_state.get("cleaned_done"):
+            st.success("🧹 사진에 있던 기존 문구·낙서를 주변 배경과 자연스럽게 합성해 지운 뒤 에디터에 불러왔습니다.")
+        st.info("💡 **사용 팁:** 사진은 **JPG**로 즉시 저장되며, 동영상/움짤은 화면 위에서 위치를 확인한 뒤 아래 **MP4 추출 패널**에서 표준 **MP4**로 저장할 수 있습니다.")
+        W, H = get_size(ratio_opt)
+        dw = 340
+        dh = int(dw * (H / W))
+        ranks = ["🥇 1순위 (최고 자극/클릭)", "🥈 2순위 (반전/궁금증)", "🥉 3순위 (공감/감성)", "🏅 4순위 (직설/임팩트)"]
+        cols = st.columns(4)
+        for idx in range(4):
+            with cols[idx]:
+                st.markdown(f"**{ranks[idx]}**")
+                with st.expander(f"🎨 #{idx+1} 개별 폰트·크기·색상 설정", expanded=True):
+                    fs = st.selectbox("폰트", list(GOOGLE_FONTS.keys()), key=f"f_{idx}")
+                    r1a, r1b = st.columns(2)
+                    pts = r1a.selectbox("기본크기(pt)", PT_SIZES, index=9, key=f"pt_{idx}")
+                    sws = r1b.number_input("테두리굵기", 0, 15, 6, key=f"sw_{idx}")
+                    r2a, r2b, r2c = st.columns(3)
+                    tcs = r2a.color_picker("글자색", "#FFFFFF", key=f"tc_{idx}")
+                    scs = r2b.color_picker("테두리", "#000000", key=f"sc_{idx}")
+                    bcs = r2c.color_picker("배경색", "#000000", key=f"bc_{idx}")
+                    fbs = st.checkbox("텍스트 배경 채우기", value=False, key=f"fb_{idx}")
+
+                components.html(make_unified_editor(idx, st.session_state["is_vid"], st.session_state["mb64"], st.session_state["hooks"][idx], W, H, dw, GOOGLE_FONTS[fs], pts, tcs, scs, bcs, fbs, sws), height=dh + (45 if st.session_state["is_vid"] else 65))
+
+                if st.session_state["is_vid"]:
+                    with st.expander(f"🎬 #{idx+1} MP4 동영상 추출 설정", expanded=True):
+                        v_txt = st.text_area("최종 MP4 문구", value=st.session_state["hooks"][idx], height=62, key=f"vt_{idx}")
+                        vx_c, vy_c, vp_c = st.columns(3)
+                        vx = vx_c.number_input("가로%", 5, 95, 50, key=f"vx_{idx}")
+                        vy = vy_c.number_input("세로%", 5, 95, 81, key=f"vy_{idx}")
+                        vpt = vp_c.number_input("크기pt", 10, 200, pts, key=f"vpt_{idx}")
+                        if st.button(f"⚙️ #{idx+1} MP4 파일 만들기", key=f"mkmp4_{idx}", use_container_width=True):
+                            with st.spinner("MP4 변환 중..."):
+                                st.session_state["mp4_bytes"][idx] = render_mp4_video(st.session_state["vp"], v_txt, W, H, vx, vy, vpt, fs, tcs, scs, bcs, fbs, sws)
+                        if idx in st.session_state.get("mp4_bytes", {}):
+                            st.download_button(f"📥 #{idx+1} MP4 다운로드", data=st.session_state["mp4_bytes"][idx], file_name=f"insta_reels_{idx+1}.mp4", mime="video/mp4", type="primary", use_container_width=True, key=f"dlmp4_{idx}")
+
+with tab_ranking:
+    st.subheader("🔥 실시간 유튜브 쇼츠 & 인스타그램 릴스 조회수 랭킹 보드")
+    st.caption("현재 조회수가 폭발하는 쇼츠/릴스 주소 리스트를 확인하고 후킹 멘트 레퍼런스로 활용하세요.")
+
+    r_col1, r_col2 = st.columns([1.2, 1])
+
+    with r_col1:
+        st.markdown("### 📺 유튜브 쇼츠 조회수 TOP 랭킹 (URL 리스트)")
+        rc1, rc2 = st.columns([1, 2])
+        region_code = rc1.selectbox("국가 선택", ["KR (한국)", "US (미국)", "JP (일본)"], index=0)
+        if rc2.button("🔄 실시간 유튜브 쇼츠 조회수 랭킹 불러오기", type="primary", use_container_width=True):
             if not api_key:
-                st.error("왼쪽 사이드바에 Gemini API 키를 입력하세요.")
+                st.error("왼쪽 사이드바에 Google API 키를 먼저 입력해주세요.")
             else:
-                client = genai.Client(api_key=api_key)
-                if not st.session_state["is_vid"] and auto_clean_text:
-                    with st.spinner("사진 속 기존 문구·낙서를 확인하고 배경을 자연스럽게 복원 중입니다..."):
-                        cleaned_img, was_cleaned = clean_existing_text(client, st.session_state["orig_pi"])
-                        st.session_state["pi"] = cleaned_img
-                        st.session_state["cleaned_done"] = was_cleaned
-                        b = io.BytesIO()
-                        cleaned_img.save(b, format="JPEG", quality=92)
-                        st.session_state["mb64"] = base64.b64encode(b.getvalue()).decode()
-                        if was_cleaned:
-                            st.toast("✅ 기존 문구·낙서를 배경 결에 맞춰 자연스럽게 제거했습니다!")
-
-                with st.spinner("AI가 장면을 분석해 4가지 후킹 멘트를 생성 중입니다..."):
+                with st.spinner("유튜브 인기 급상승 쇼츠 조회수 순위를 수집 중입니다..."):
                     try:
-                        tg = f"핵심 주제: '{topic.strip()}'. 반드시 이 주제와 장면 분위기를 결합할 것." if topic.strip() else "장면 분위기를 분석할 것."
-                        prompt = f"첨부된 이미지를 분석해 인스타/쓰레드에서 스크롤을 멈추게 할 자극적인 2줄 후킹 문구 4세트를 한국어로 작성해줘. {tg} 컨셉: {tone_opt}. 1순위(최고 어그로/호기심), 2순위(반전/궁금증), 3순위(공감/감성), 4순위(직설 팩트) 순으로 한 줄 13자 이내 딱 2줄씩 작성하고, 4세트는 반드시 '|||'로만 구분해 출력해. 번호/따옴표 금지."
-                        res = client.models.generate_content(model="gemini-3.5-flash-lite", contents=[st.session_state["pi"], prompt])
-                        parts = [p.strip() for p in res.text.strip().split("|||") if p.strip()]
-                        while len(parts) < 4:
-                            parts.append("지금 확인 안 하면\n진짜 후회할 장면!")
-                        st.session_state.update({"hooks": parts[:4], "proc": True, "mp4_bytes": {}})
-                        st.rerun()
+                        st.session_state["yt_shorts_list"] = fetch_youtube_shorts_ranking(api_key, region_code.split()[0])
                     except Exception as e:
-                        st.error(f"오류: {e}")
+                        st.warning(f"⚠️ YouTube Data API v3 활성화가 필요합니다. 상세: {e}")
 
-if st.session_state.get("proc"):
+        if st.session_state.get("yt_shorts_list"):
+            for rank_i, item in enumerate(st.session_state["yt_shorts_list"], 1):
+                st.markdown(f"**{rank_i}위** | 👀 `{item['views']:,}회` | **{item['title']}** ({item['channel']}) — 👉 [쇼츠 바로보기]({item['url']})")
+        else:
+            st.info("위 버튼을 누르면 실시간 조회수 TOP 15 쇼츠 URL 리스트가 표시됩니다.")
+            st.markdown("""
+            * 🔗 **[유튜브 한국 인기 급상승 차트 바로가기](https://youtube.com)**
+            * 🔗 **[유튜브 쇼츠(Shorts) 인기 피드 바로가기](https://youtube.com)**
+            * 🔗 **[Google Cloud Console — YouTube Data API v3 무료 활성화](https://google.com)**
+            """)
+
+    with r_col2:
+        st.markdown("### 📸 인스타그램 릴스 인기 랭킹 & 트렌드 사이트 리스트")
+        st.markdown("""
+        인스타그램은 외부 자동 수집이 제한되어 있어, 현재 조회수·인기 오디오·급상승 해시태그 랭킹을 바로 조회할 수 있는 핵심 사이트 리스트를 정리했습니다.
+
+        * 🔥 **[인스타그램 공식 인기 릴스 탐색 피드](https://instagram.com)** — 현재 알고리즘 상단 노출 릴스 실시간 확인
+        * 🎵 **[인스타그램 크리에이터 트렌드 리포트](https://instagram.com)** — 메타 공식 급상승 릴스 포맷 및 주간 트렌드
+        * 📈 **[Social Blade — 인스타그램 인기 계정/조회수 랭킹](https://socialblade.com)** — 팔로워·조회수 급상승 크리에이터 순위표
+        * 🏷️ **[Display Purposes — 인스타 급상승 해시태그 랭킹](https://displaypurposes.com)** — 키워드별 도달률 높은 태그 순위 조회
+        * 🎬 **[TikTok Creative Center (릴스 선행 트렌드 랭킹)](https://tiktok.com)** — 1~2주 뒤 인스타 릴스로 넘어오는 숏폼 조회수 1위 영상·후킹 멘트 사전 포착
+        """)
+
     st.divider()
-    if st.session_state.get("cleaned_done"):
-        st.success("🧹 사진에 있던 기존 문구·낙서를 주변 배경과 자연스럽게 합성해 지운 뒤 에디터에 불러왔습니다.")
-    st.info("💡 **사용 팁:** 사진은 **JPG**로 즉시 저장되며, 동영상/움짤은 화면 위에서 위치를 확인한 뒤 아래 **MP4 추출 패널**에서 표준 **MP4**로 저장할 수 있습니다.")
-    W, H = get_size(ratio_opt)
-    dw = 340
-    dh = int(dw * (H / W))
-    ranks = ["🥇 1순위 (최고 자극/클릭)", "🥈 2순위 (반전/궁금증)", "🥉 3순위 (공감/감성)", "🏅 4순위 (직설/임팩트)"]
-    cols = st.columns(4)
-    for idx in range(4):
-        with cols[idx]:
-            st.markdown(f"**{ranks[idx]}**")
-            with st.expander(f"🎨 #{idx+1} 개별 폰트·크기·색상 설정", expanded=True):
-                fs = st.selectbox("폰트", list(GOOGLE_FONTS.keys()), key=f"f_{idx}")
-                r1a, r1b = st.columns(2)
-                pts = r1a.selectbox("기본크기(pt)", PT_SIZES, index=9, key=f"pt_{idx}")
-                sws = r1b.number_input("테두리굵기", 0, 15, 6, key=f"sw_{idx}")
-                r2a, r2b, r2c = st.columns(3)
-                tcs = r2a.color_picker("글자색", "#FFFFFF", key=f"tc_{idx}")
-                scs = r2b.color_picker("테두리", "#000000", key=f"sc_{idx}")
-                bcs = r2c.color_picker("배경색", "#000000", key=f"bc_{idx}")
-                fbs = st.checkbox("텍스트 배경 채우기", value=False, key=f"fb_{idx}")
-
-            components.html(make_unified_editor(idx, st.session_state["is_vid"], st.session_state["mb64"], st.session_state["hooks"][idx], W, H, dw, GOOGLE_FONTS[fs], pts, tcs, scs, bcs, fbs, sws), height=dh + (45 if st.session_state["is_vid"] else 65))
-
-            if st.session_state["is_vid"]:
-                with st.expander(f"🎬 #{idx+1} MP4 동영상 추출 설정", expanded=True):
-                    v_txt = st.text_area("최종 MP4 문구", value=st.session_state["hooks"][idx], height=62, key=f"vt_{idx}")
-                    vx_c, vy_c, vp_c = st.columns(3)
-                    vx = vx_c.number_input("가로%", 5, 95, 50, key=f"vx_{idx}")
-                    vy = vy_c.number_input("세로%", 5, 95, 81, key=f"vy_{idx}")
-                    vpt = vp_c.number_input("크기pt", 10, 200, pts, key=f"vpt_{idx}")
-                    if st.button(f"⚙️ #{idx+1} MP4 파일 만들기", key=f"mkmp4_{idx}", use_container_width=True):
-                        with st.spinner("MP4 변환 중..."):
-                            st.session_state["mp4_bytes"][idx] = render_mp4_video(st.session_state["vp"], v_txt, W, H, vx, vy, vpt, fs, tcs, scs, bcs, fbs, sws)
-                    if idx in st.session_state.get("mp4_bytes", {}):
-                        st.download_button(f"📥 #{idx+1} MP4 다운로드", data=st.session_state["mp4_bytes"][idx], file_name=f"insta_reels_{idx+1}.mp4", mime="video/mp4", type="primary", use_container_width=True, key=f"dlmp4_{idx}")
+    st.markdown("### 📌 나만의 레퍼런스 쇼츠/릴스 URL 저장 보드")
+    if "saved_refs" not in st.session_state:
+        st.session_state["saved_refs"] = [
+            {"memo": "조회수 300만 뷰티/피부관리 후킹 레퍼런스", "url": "https://instagram.com"},
+            {"memo": "유튜브 쇼츠 1위 반전 스토리 포맷", "url": "https://youtube.com"}
+        ]
+    ref_memo = st.text_input("메모 (예: 200만뷰 카페 후킹)", placeholder="영상 특징이나 후킹 멘트 메모")
+    ref_url = st.text_input("영상 주소 (URL)", placeholder="https://instagram.com...")
+    if st.button("➕ 레퍼런스 리스트에 추가", use_container_width=True):
+        if ref_url.strip():
+            st.session_state["saved_refs"].insert(0, {"memo": ref_memo.strip() or "저장된 숏폼 레퍼런스", "url": ref_url.strip()})
+            st.rerun()
+    for ref in st.session_state["saved_refs"]:
+        st.markdown(f"- **{ref['memo']}** 👉 [링크 열기]({ref['url']})")
