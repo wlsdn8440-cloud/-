@@ -41,37 +41,32 @@ with st.sidebar:
 def get_size(o): return (1080, 1350) if "4:5" in o else ((1080, 1080) if "1:1" in o else (1080, 1920))
 
 def clean_existing_text(client, orig_img):
-    """사진에 문구나 낙서가 있는 경우에만 배경을 해치지 않고 자연스럽게 제거"""
-    try:
-        check_res = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=[orig_img, "이 사진에 사람이 추가한 자막, 텍스트, 문구, 스티커 글자, 또는 손글씨 낙서가 있나요? 제품 라벨이나 간판처럼 원래 사물에 인쇄된 작은 글씨가 아니라, 사진 위에 얹혀진 편집 문구나 낙서가 있다면 'YES', 없다면 'NO'라고만 딱 한 단어로 답하세요."]
-        )
-        if "YES" not in check_res.text.strip().upper():
-            return orig_img, False
-
-        edit_prompt = (
-            "Remove all overlaid text, captions, subtitles, watermarks, and handwritten scribbles/doodles from this image. "
-            "Seamlessly reconstruct and fill the areas behind the removed text so they match the surrounding background texture, lighting, colors, and details naturally. "
-            "Do NOT alter, distort, or regenerate the main subjects, faces, objects, or overall composition. Keep the original image crisp, realistic, and completely intact except for the removed text."
-        )
-        for img_model in ["gemini-2.5-flash-image", "gemini-3-pro-image-preview"]:
-            try:
-                res = client.models.generate_content(
-                    model=img_model,
-                    contents=[orig_img, edit_prompt],
-                    config=types.GenerateContentConfig(response_modalities=["IMAGE"])
-                )
+    """사진 속 기존 문구, 워터마크, 낙서를 주변 배경과 자연스럽게 합성해 제거"""
+    edit_prompt = (
+        "Remove all overlaid text, captions, subtitles, logos, watermarks, and handwritten scribbles from this image. "
+        "Seamlessly inpaint and reconstruct the areas behind the removed text and watermarks so they blend naturally with the surrounding skin, clothing, and background texture. "
+        "Keep the person's face, body, pose, lighting, and overall image quality identical to the original."
+    )
+    last_err = ""
+    for img_model in ["gemini-3.1-flash-image-preview", "gemini-2.5-flash-image", "gemini-3-pro-image-preview"]:
+        try:
+            res = client.models.generate_content(
+                model=img_model,
+                contents=[orig_img, edit_prompt],
+                config=types.GenerateContentConfig(response_modalities=["IMAGE"])
+            )
+            if res.candidates and res.candidates[0].content.parts:
                 for part in res.candidates[0].content.parts:
                     if part.inline_data is not None:
                         cleaned = Image.open(io.BytesIO(part.inline_data.data)).convert("RGB")
                         cleaned = cleaned.resize(orig_img.size, Image.Resampling.LANCZOS)
                         return cleaned, True
-            except Exception:
-                continue
-        return orig_img, False
-    except Exception:
-        return orig_img, False
+        except Exception as e:
+            last_err = str(e)
+            continue
+    if last_err:
+        st.warning(f"⚠️ 이미지 문구 지우기 모델 호출 안내: {last_err}")
+    return orig_img, False
 
 def render_mp4_video(v_path, text_val, W, H, x_pct, y_pct, pt_val, f_label, t_col, s_col, b_col, fill_b, s_wid):
     clip = VideoFileClip(v_path)
