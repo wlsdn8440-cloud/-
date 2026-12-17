@@ -4,3 +4,4 @@ google-genai
 moviepy<2.0.0
 numpy
 opencv-python-headless
+simple-lama-inpainting
