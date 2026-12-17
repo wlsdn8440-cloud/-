@@ -41,15 +41,15 @@ with st.sidebar:
 def get_size(o): return (1080, 1350) if "4:5" in o else ((1080, 1080) if "1:1" in o else (1080, 1920))
 
 def clean_existing_text(client, orig_img):
-    """큰 사각형을 통째로 뭉개지 않고, 박스 내부의 실제 글자 획(픽셀)만 정밀 추출해 원본 결을 보존하며 제거"""
+    """굵은 글씨의 안쪽 채움, 외곽선, 컬러 워터마크까지 정밀 분리해 찌꺼기 없이 복원"""
     import cv2
     try:
         res = client.models.generate_content(
             model="gemini-3.5-flash-lite",
             contents=[
                 orig_img,
-                "이 사진에 얹혀진 기존 자막, 문구, 워터마크, 낙서가 있는 텍스트 줄 단위의 타이트한 바운딩 박스를 모두 찾아 JSON 배열로만 출력해. "
-                "형식: [[ymin, xmin, ymax, xmax], ...] (0~1000 정규화 좌표). 여백을 크게 잡지 말고 글자에 딱 맞게 잡을 것. 없으면 [] 출력."
+                "이 사진에 얹혀진 기존 자막, 문구, 워터마크(@아이디 등), 낙서가 있는 영역의 바운딩 박스를 모두 찾아 JSON 배열로만 출력해. "
+                "형식: [[ymin, xmin, ymax, xmax], ...] (0~1000 정규화 좌표). 글자 테두리와 그림자까지 포함하도록 약간 여유 있게 잡을 것. 없으면 [] 출력."
             ]
         )
         raw_txt = res.text.strip().replace("```json", "").replace("```", "").strip()
@@ -58,36 +58,47 @@ def clean_existing_text(client, orig_img):
             return orig_img, False
 
         img_np = np.array(orig_img.convert("RGB"))
-        gray = cv2.cvtColor(img_np, cv2.COLOR_RGB2GRAY)
+        lab = cv2.cvtColor(img_np, cv2.COLOR_RGB2LAB)
+        l_ch, a_ch, b_ch = cv2.split(lab)
         H, W, _ = img_np.shape
         fine_mask = np.zeros((H, W), dtype=np.uint8)
 
         for b in boxes:
             if len(b) == 4:
                 ymin, xmin, ymax, xmax = b
-                x1 = max(0, int((xmin / 1000.0) * W) - 4)
-                y1 = max(0, int((ymin / 1000.0) * H) - 4)
-                x2 = min(W, int((xmax / 1000.0) * W) + 4)
-                y2 = min(H, int((ymax / 1000.0) * H) + 4)
+                x1 = max(0, int((xmin / 1000.0) * W) - 6)
+                y1 = max(0, int((ymin / 1000.0) * H) - 6)
+                x2 = min(W, int((xmax / 1000.0) * W) + 6)
+                y2 = min(H, int((ymax / 1000.0) * H) + 6)
                 if x2 <= x1 or y2 <= y1:
                     continue
 
-                roi_gray = gray[y1:y2, x1:x2]
-                # 배경과 대비되는 밝은 글씨(흰색/노랑 등)와 어두운 테두리/글씨 획만 정밀 분리
-                blur = cv2.GaussianBlur(roi_gray, (0, 0), sigmaX=7, sigmaY=7)
-                highpass = cv2.absdiff(roi_gray, blur)
-                _, stroke_mask = cv2.threshold(highpass, 28, 255, cv2.THRESH_BINARY)
+                roi_l = l_ch[y1:y2, x1:x2]
+                roi_a = a_ch[y1:y2, x1:x2]
 
-                # 글자 외곽선(테두리)까지 깔끔하게 덮도록 최소한의 2px 확장만 적용
-                kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-                stroke_mask = cv2.dilate(stroke_mask, kernel, iterations=1)
-                fine_mask[y1:y2, x1:x2] = cv2.bitwise_or(fine_mask[y1:y2, x1:x2], stroke_mask)
+                # 1) 밝기 대비(흰 글씨 + 검은 테두리)의 안쪽 면까지 잡기 위해 큰 커널(21x21) 사용
+                blur_l = cv2.GaussianBlur(roi_l, (21, 21), 0)
+                diff_l = cv2.absdiff(roi_l, blur_l)
+                _, mask_l = cv2.threshold(diff_l, 22, 255, cv2.THRESH_BINARY)
+
+                # 2) 컬러 워터마크(분홍/빨강 등 색상 튀는 글씨) 감지
+                blur_a = cv2.GaussianBlur(roi_a, (21, 21), 0)
+                diff_a = cv2.absdiff(roi_a, blur_a)
+                _, mask_a = cv2.threshold(diff_a, 14, 255, cv2.THRESH_BINARY)
+
+                combined = cv2.bitwise_or(mask_l, mask_a)
+                # 글자 내부의 미세한 구멍 메우기(Close) + 외곽선 잔여물 덮기(Dilate)
+                k_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+                k_dilate = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (4, 4))
+                combined = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, k_close)
+                combined = cv2.dilate(combined, k_dilate, iterations=1)
+
+                fine_mask[y1:y2, x1:x2] = cv2.bitwise_or(fine_mask[y1:y2, x1:x2], combined)
 
         if np.count_nonzero(fine_mask) == 0:
             return orig_img, False
 
-        # 뭉개짐을 막기 위해 최소 반경(radius=2)으로 미세 복원
-        cleaned_np = cv2.inpaint(img_np, fine_mask, inpaintRadius=2, flags=cv2.INPAINT_NS)
+        cleaned_np = cv2.inpaint(img_np, fine_mask, inpaintRadius=3, flags=cv2.INPAINT_TELEA)
         return Image.fromarray(cleaned_np), True
     except Exception:
         return orig_img, False
