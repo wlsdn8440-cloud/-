@@ -2,6 +2,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from google import genai
+from google.genai import types
 from moviepy.editor import VideoFileClip, ImageClip, CompositeVideoClip
 import numpy as np
 import io, base64, json, tempfile, os, textwrap
@@ -10,7 +11,7 @@ Image.ANTIALIAS = Image.Resampling.LANCZOS
 
 st.set_page_config(page_title="인스타/쓰레드 4종 후킹 에디터", page_icon="✨", layout="wide")
 st.title("✨ 인스타/쓰레드 AI 4종 후킹 멘트 & 에디터")
-st.caption("사진은 JPG로, 동영상/움짤은 MP4로 고화질 추출됩니다. 글씨를 한 번 클릭하면 바로 수정할 수 있습니다!")
+st.caption("사진 속 기존 문구·낙서를 자연스럽게 지우고, 새로운 1~4순위 후킹 멘트를 입혀 고화질로 추출합니다.")
 
 GOOGLE_FONTS = {
     "1. 본고딕 굵게 (Noto Sans KR)": "Noto Sans KR", "2. 본명조 굵게 (Noto Serif KR)": "Noto Serif KR",
@@ -24,7 +25,7 @@ GOOGLE_FONTS = {
     "17. 기랑해랑 (Kirang Haerang)": "Kirang Haerang", "18. 동글체 (Dongle)": "Dongle",
     "19. 고운돋움 (Gowun Dodum)": "Gowun Dodum", "20. 고운바탕 (Gowun Batang)": "Gowun Batang"
 }
-PT_SIZES = [12, 16, 20, 24, 28, 32, 36, 40, 48, 56, 60, 64, 72, 80, 96, 110, 130, 150]
+PT_SIZES = [12, 16, 20, 24, 28, 32, 36, 40, 48, 56, 64, 72, 80, 96, 110, 130, 150]
 N = "/usr/share/fonts/truetype/nanum/"
 
 with st.sidebar:
@@ -33,8 +34,44 @@ with st.sidebar:
     if "GEMINI_API_KEY" in st.secrets: st.success("✅ API 키 연결됨")
     ratio_opt = st.selectbox("출력 사이즈", ["4:5 세로형 피드 (1080x1350)", "9:16 릴스/쇼츠 (1080x1920)", "1:1 정사각형 피드 (1080x1080)"])
     tone_opt = st.selectbox("AI 문구 핵심 컨셉", ["초강력 자극 & 클릭 유도 (어그로/호기심)", "반전 스토리 & 궁금증 폭발", "감성 & 공감 자극형", "직설적 핵심 팩트 요약"])
+    st.divider()
+    st.header("🧹 이미지 클린업")
+    auto_clean_text = st.checkbox("기존 문구/낙서 자동 지우기", value=True, help="사진에 이미 적힌 자막·낙서·워터마크를 배경 결에 맞춰 자연스럽게 제거합니다.")
 
 def get_size(o): return (1080, 1350) if "4:5" in o else ((1080, 1080) if "1:1" in o else (1080, 1920))
+
+def clean_existing_text(client, orig_img):
+    """사진에 문구나 낙서가 있는 경우에만 배경을 해치지 않고 자연스럽게 제거"""
+    try:
+        check_res = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=[orig_img, "이 사진에 사람이 추가한 자막, 텍스트, 문구, 스티커 글자, 또는 손글씨 낙서가 있나요? 제품 라벨이나 간판처럼 원래 사물에 인쇄된 작은 글씨가 아니라, 사진 위에 얹혀진 편집 문구나 낙서가 있다면 'YES', 없다면 'NO'라고만 딱 한 단어로 답하세요."]
+        )
+        if "YES" not in check_res.text.strip().upper():
+            return orig_img, False
+
+        edit_prompt = (
+            "Remove all overlaid text, captions, subtitles, watermarks, and handwritten scribbles/doodles from this image. "
+            "Seamlessly reconstruct and fill the areas behind the removed text so they match the surrounding background texture, lighting, colors, and details naturally. "
+            "Do NOT alter, distort, or regenerate the main subjects, faces, objects, or overall composition. Keep the original image crisp, realistic, and completely intact except for the removed text."
+        )
+        for img_model in ["gemini-2.5-flash-image", "gemini-3-pro-image-preview"]:
+            try:
+                res = client.models.generate_content(
+                    model=img_model,
+                    contents=[orig_img, edit_prompt],
+                    config=types.GenerateContentConfig(response_modalities=["IMAGE"])
+                )
+                for part in res.candidates[0].content.parts:
+                    if part.inline_data is not None:
+                        cleaned = Image.open(io.BytesIO(part.inline_data.data)).convert("RGB")
+                        cleaned = cleaned.resize(orig_img.size, Image.Resampling.LANCZOS)
+                        return cleaned, True
+            except Exception:
+                continue
+        return orig_img, False
+    except Exception:
+        return orig_img, False
 
 def render_mp4_video(v_path, text_val, W, H, x_pct, y_pct, pt_val, f_label, t_col, s_col, b_col, fill_b, s_wid):
     clip = VideoFileClip(v_path)
@@ -215,7 +252,7 @@ if up:
     is_vid = ext in ["mp4", "mov", "gif"]
     if st.session_state.get("lf") != up.name:
         raw = up.read()
-        st.session_state.update({"proc": False, "lf": up.name, "is_vid": is_vid, "mp4_bytes": {}})
+        st.session_state.update({"proc": False, "lf": up.name, "is_vid": is_vid, "mp4_bytes": {}, "cleaned_done": False})
         if is_vid:
             tf = tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}")
             tf.write(raw)
@@ -233,6 +270,7 @@ if up:
             clip.close()
         else:
             im = Image.open(io.BytesIO(raw)).convert("RGB")
+            st.session_state["orig_pi"] = im
             st.session_state["pi"] = im
             b = io.BytesIO()
             im.save(b, format="JPEG", quality=92)
@@ -240,30 +278,44 @@ if up:
 
     c1, c2, c3 = st.columns([1, 2, 2])
     with c1:
-        st.image(st.session_state["pi"], caption="업로드된 미디어", width=160)
+        st.image(st.session_state["pi"], caption="클린업 완료 이미지" if st.session_state.get("cleaned_done") else "업로드된 미디어", width=160)
     with c2:
         topic = st.text_area("📝 사진/영상 주제 / 핵심 키워드 입력", placeholder="예: 피부관리샵인데 마사지인지 고문인지, 성수동 맛집 등", height=115)
     with c3:
         st.markdown("#### 👇 주제와 장면에 맞는 1~4순위 멘트 생성")
-        if st.button("🚀 AI 후킹 멘트 4순위 생성 및 4종 에디터 열기", type="primary", use_container_width=True):
+        if st.button("🚀 기존 문구 지우기 & AI 후킹 멘트 4순위 생성", type="primary", use_container_width=True):
             if not api_key:
                 st.error("왼쪽 사이드바에 Gemini API 키를 입력하세요.")
             else:
+                client = genai.Client(api_key=api_key)
+                if not st.session_state["is_vid"] and auto_clean_text:
+                    with st.spinner("사진 속 기존 문구·낙서를 확인하고 배경을 자연스럽게 복원 중입니다..."):
+                        cleaned_img, was_cleaned = clean_existing_text(client, st.session_state["orig_pi"])
+                        st.session_state["pi"] = cleaned_img
+                        st.session_state["cleaned_done"] = was_cleaned
+                        b = io.BytesIO()
+                        cleaned_img.save(b, format="JPEG", quality=92)
+                        st.session_state["mb64"] = base64.b64encode(b.getvalue()).decode()
+                        if was_cleaned:
+                            st.toast("✅ 기존 문구·낙서를 배경 결에 맞춰 자연스럽게 제거했습니다!")
+
                 with st.spinner("AI가 장면을 분석해 4가지 후킹 멘트를 생성 중입니다..."):
                     try:
-                        client = genai.Client(api_key=api_key)
                         tg = f"핵심 주제: '{topic.strip()}'. 반드시 이 주제와 장면 분위기를 결합할 것." if topic.strip() else "장면 분위기를 분석할 것."
                         prompt = f"첨부된 이미지를 분석해 인스타/쓰레드에서 스크롤을 멈추게 할 자극적인 2줄 후킹 문구 4세트를 한국어로 작성해줘. {tg} 컨셉: {tone_opt}. 1순위(최고 어그로/호기심), 2순위(반전/궁금증), 3순위(공감/감성), 4순위(직설 팩트) 순으로 한 줄 13자 이내 딱 2줄씩 작성하고, 4세트는 반드시 '|||'로만 구분해 출력해. 번호/따옴표 금지."
-                        res = client.models.generate_content(model="gemini-3.5-flash-lite", contents=[st.session_state["pi"], prompt])
+                        res = client.models.generate_content(model="gemini-2.5-flash", contents=[st.session_state["pi"], prompt])
                         parts = [p.strip() for p in res.text.strip().split("|||") if p.strip()]
                         while len(parts) < 4:
                             parts.append("지금 확인 안 하면\n진짜 후회할 장면!")
                         st.session_state.update({"hooks": parts[:4], "proc": True, "mp4_bytes": {}})
+                        st.rerun()
                     except Exception as e:
                         st.error(f"오류: {e}")
 
 if st.session_state.get("proc"):
     st.divider()
+    if st.session_state.get("cleaned_done"):
+        st.success("🧹 사진에 있던 기존 문구·낙서를 주변 배경과 자연스럽게 합성해 지운 뒤 에디터에 불러왔습니다.")
     st.info("💡 **사용 팁:** 사진은 **JPG**로 즉시 저장되며, 동영상/움짤은 화면 위에서 위치를 확인한 뒤 아래 **MP4 추출 패널**에서 표준 **MP4**로 저장할 수 있습니다.")
     W, H = get_size(ratio_opt)
     dw = 340
