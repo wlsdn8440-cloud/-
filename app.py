@@ -8,7 +8,7 @@ import io, textwrap, tempfile, os
 
 st.set_page_config(page_title="인스타/쓰레드 자동 편집 콘솔", page_icon="✨", layout="centered")
 st.title("✨ 인스타/쓰레드 사진 & 릴스 자동 생성기")
-st.caption("사진 위 보라색 가이드 박스를 마우스로 드래그하거나 모서리를 잡아 크기와 위치를 자유롭게 조절하세요!")
+st.caption("사진 위 원하는 곳에 마우스로 네모 박스를 드래그해 그리면 그 위치와 크기에 맞춰 자막이 자동 배치됩니다!")
 
 N, U, B, O = "/usr/share/fonts/truetype/nanum/", "/usr/share/fonts/truetype/unfonts-", "/usr/share/fonts/truetype/baekmuk/", "/usr/share/fonts/opentype/noto/"
 FONT_MAP = {
@@ -39,7 +39,7 @@ with st.sidebar:
     st.header("🎨 자막 디자인 설정")
     font_choice = st.selectbox("폰트 스타일 (30종)", list(FONT_MAP.keys()))
     color_choice = st.selectbox("폰트 색상", ["자동 추천 (배경 밝기 분석)", "순백색 (검은 테두리)", "시선강탈 노랑 (검은 테두리)", "딥블랙 (흰색 테두리)", "핫핑크 포인트 (흰색 테두리)"])
-    font_pt = st.slider("폰트 기본 크기 (pt)", min_value=1, max_value=100, value=75, step=1)
+    font_pt = st.slider("기본 폰트 크기 (pt)", min_value=1, max_value=100, value=75, step=1)
 
 def get_target_size(opt):
     return (1080, 1350) if "4:5" in opt else ((1080, 1080) if "1:1" in opt else (1080, 1920))
@@ -132,47 +132,42 @@ if uploaded_file is not None:
 
 if st.session_state.get("processed"):
     st.divider()
-    st.subheader("✏️ 1. 텍스트 수정 & 2. 마우스로 위치/크기 직접 조절")
+    st.subheader("✏️ 1. 텍스트 수정 & 2. 마우스 드래그로 영역 지정")
     edited_text = st.text_area("문구를 수정하면 아래 편집창과 최종 결과물에 즉시 반영됩니다.", value=st.session_state["hooking_text"], height=75)
     t_size = get_target_size(ratio_option)
-    
-    # 인터랙티브 캔버스 설정 (마우스로 사각형 클릭 후 이동 및 모서리 크기 조절)
-    canvas_w = 420
+    canvas_w = 380
     canvas_h = int(canvas_w * (t_size[1] / t_size[0]))
     bg_resized = ImageOps.fit(st.session_state["preview_image"], (canvas_w, canvas_h), method=Image.Resampling.LANCZOS)
     
-    init_w, init_h = canvas_w * 0.86, canvas_h * 0.22
-    init_left, init_top = (canvas_w - init_w) / 2, canvas_h * 0.72
-    initial_drawing = {
-        "version": "4.4.0",
-        "objects": [{
-            "type": "rect", "left": init_left, "top": init_top, "width": init_w, "height": init_h,
-            "fill": "rgba(138, 43, 226, 0.15)", "stroke": "#8A2BE2", "strokeWidth": 3,
-            "cornerColor": "#8A2BE2", "cornerSize": 12, "transparentCorners": False
-        }]
-    }
-    
-    col1, col2 = st.columns([1.1, 1])
+    col1, col2 = st.columns([1, 1])
     with col1:
-        st.caption("🖱️ **조절 캔버스:** 보라색 사각형을 클릭해 드래그(이동)하거나 모서리 점을 잡아 늘리고 줄이세요.")
+        st.caption("🖱️ **영역 지정 캔버스:** 사진 위 원하는 곳에 마우스를 드래그해 보라색 사각형을 그리면 그 크기와 위치에 자막이 들어갑니다. (지우려면 캔버스 아래 휴지통 클릭)")
         canvas_res = st_canvas(
-            fill_color="rgba(138, 43, 226, 0.15)",
+            fill_color="rgba(138, 43, 226, 0.2)",
             stroke_width=3,
             stroke_color="#8A2BE2",
             background_image=bg_resized,
             update_streamlit=True,
             height=canvas_h,
             width=canvas_w,
-            drawing_mode="transform",
-            initial_drawing=initial_drawing,
+            drawing_mode="rect",
             key=f"canvas_{ratio_option}"
         )
         
-    # 캔버스에서 조절된 위치와 크기 비율 계산
     pos_x_pct, pos_y_pct, dynamic_pt = 50.0, 82.0, font_pt
     if canvas_res.json_data is not None and len(canvas_res.json_data["objects"]) > 0:
-        obj = canvas_res.json_data["objects"][0]
+        obj = canvas_res.json_data["objects"][-1]
         cur_w = obj["width"] * obj.get("scaleX", 1.0)
         cur_h = obj["height"] * obj.get("scaleY", 1.0)
-        center_x = obj["left"] + (cur_w / 2)
-        center_y = obj["top"] + (cur_h / 2)
+        if cur_w > 15:
+            center_x = obj["left"] + (cur_w / 2)
+            center_y = obj["top"] + (cur_h / 2)
+            pos_x_pct = max(5.0, min(95.0, (center_x / canvas_w) * 100.0))
+            pos_y_pct = max(5.0, min(95.0, (center_y / canvas_h) * 100.0))
+            dynamic_pt = max(10, min(130, int(font_pt * (cur_w / (canvas_w * 0.86)))))
+
+    with col2:
+        st.caption("✅ **실시간 최종 결과물 미리보기**")
+        if is_vid:
+            if st.button("🎬 지정된 위치/크기로 영상 렌더링", type="primary") or "video_rendered" not in st.session_state:
+                with st.spinner("영상을 인스타 규격으로 자르고 자막을 입히는 중입니다... (약 15~30초 소요)"):
