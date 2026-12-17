@@ -41,15 +41,15 @@ with st.sidebar:
 def get_size(o): return (1080, 1350) if "4:5" in o else ((1080, 1080) if "1:1" in o else (1080, 1920))
 
 def clean_existing_text(client, orig_img):
-    """Gemini Vision으로 문구/워터마크 위치를 정확히 찾고 OpenCV Inpainting으로 배경을 자연스럽게 복원"""
+    """큰 사각형을 통째로 뭉개지 않고, 박스 내부의 실제 글자 획(픽셀)만 정밀 추출해 원본 결을 보존하며 제거"""
     import cv2
     try:
         res = client.models.generate_content(
             model="gemini-3.5-flash-lite",
             contents=[
                 orig_img,
-                "이 사진에 얹혀진 기존 자막, 문구, 워터마크, 낙서가 있는 영역의 바운딩 박스를 모두 찾아 JSON 배열로만 출력해. "
-                "형식: [[ymin, xmin, ymax, xmax], ...] (0~1000 정규화 좌표). 없으면 [] 만 출력. 설명 금지."
+                "이 사진에 얹혀진 기존 자막, 문구, 워터마크, 낙서가 있는 텍스트 줄 단위의 타이트한 바운딩 박스를 모두 찾아 JSON 배열로만 출력해. "
+                "형식: [[ymin, xmin, ymax, xmax], ...] (0~1000 정규화 좌표). 여백을 크게 잡지 말고 글자에 딱 맞게 잡을 것. 없으면 [] 출력."
             ]
         )
         raw_txt = res.text.strip().replace("```json", "").replace("```", "").strip()
@@ -58,23 +58,36 @@ def clean_existing_text(client, orig_img):
             return orig_img, False
 
         img_np = np.array(orig_img.convert("RGB"))
+        gray = cv2.cvtColor(img_np, cv2.COLOR_RGB2GRAY)
         H, W, _ = img_np.shape
-        mask = np.zeros((H, W), dtype=np.uint8)
-        pad_x, pad_y = int(W * 0.015), int(H * 0.015)
+        fine_mask = np.zeros((H, W), dtype=np.uint8)
 
         for b in boxes:
             if len(b) == 4:
                 ymin, xmin, ymax, xmax = b
-                x1 = max(0, int((xmin / 1000.0) * W) - pad_x)
-                y1 = max(0, int((ymin / 1000.0) * H) - pad_y)
-                x2 = min(W, int((xmax / 1000.0) * W) + pad_x)
-                y2 = min(H, int((ymax / 1000.0) * H) + pad_y)
-                cv2.rectangle(mask, (x1, y1), (x2, y2), 255, -1)
+                x1 = max(0, int((xmin / 1000.0) * W) - 4)
+                y1 = max(0, int((ymin / 1000.0) * H) - 4)
+                x2 = min(W, int((xmax / 1000.0) * W) + 4)
+                y2 = min(H, int((ymax / 1000.0) * H) + 4)
+                if x2 <= x1 or y2 <= y1:
+                    continue
 
-        if np.count_nonzero(mask) == 0:
+                roi_gray = gray[y1:y2, x1:x2]
+                # 배경과 대비되는 밝은 글씨(흰색/노랑 등)와 어두운 테두리/글씨 획만 정밀 분리
+                blur = cv2.GaussianBlur(roi_gray, (0, 0), sigmaX=7, sigmaY=7)
+                highpass = cv2.absdiff(roi_gray, blur)
+                _, stroke_mask = cv2.threshold(highpass, 28, 255, cv2.THRESH_BINARY)
+
+                # 글자 외곽선(테두리)까지 깔끔하게 덮도록 최소한의 2px 확장만 적용
+                kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+                stroke_mask = cv2.dilate(stroke_mask, kernel, iterations=1)
+                fine_mask[y1:y2, x1:x2] = cv2.bitwise_or(fine_mask[y1:y2, x1:x2], stroke_mask)
+
+        if np.count_nonzero(fine_mask) == 0:
             return orig_img, False
 
-        cleaned_np = cv2.inpaint(img_np, mask, inpaintRadius=5, flags=cv2.INPAINT_TELEA)
+        # 뭉개짐을 막기 위해 최소 반경(radius=2)으로 미세 복원
+        cleaned_np = cv2.inpaint(img_np, fine_mask, inpaintRadius=2, flags=cv2.INPAINT_NS)
         return Image.fromarray(cleaned_np), True
     except Exception:
         return orig_img, False
