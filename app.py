@@ -9,11 +9,15 @@ st.set_page_config(page_title="인스타/쓰레드 자동 편집 콘솔", page_i
 st.title("✨ 인스타/쓰레드 사진 & 후킹 문구 자동 생성기")
 st.caption("사진을 올리면 인스타 규격 자동 리사이징 + AI 2줄 후킹 문구 합성을 무료로 처리합니다.")
 
-# 2. 사이드바 설정 (API 키 & 옵션)
+# 2. 사이드바 설정 (Secrets 자동 불러오기)
 with st.sidebar:
     st.header("⚙️ 기본 설정")
-    api_key = st.text_input("Google Gemini API 키 입력", type="password", help="Google AI Studio에서 무료로 발급받은 키를 입력하세요.")
-    
+    if "GEMINI_API_KEY" in st.secrets:
+        api_key = st.secrets["GEMINI_API_KEY"]
+        st.success("✅ 서버 API 키가 자동 연결되었습니다.")
+    else:
+        api_key = st.text_input("Google Gemini API 키 입력", type="password", help="Google AI Studio에서 발급받은 키를 입력하세요.")
+
     ratio_option = st.selectbox(
         "출력 사이즈 (인스타그램 규격)",
         ["4:5 세로형 피드 (1080x1350)", "1:1 정사각형 피드 (1080x1080)", "9:16 릴스/스토리 (1080x1920)"]
