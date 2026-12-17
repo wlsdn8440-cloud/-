@@ -42,14 +42,15 @@ def get_size(o): return (1080, 1350) if "4:5" in o else ((1080, 1080) if "1:1" i
 
 @st.cache_resource
 def load_lama_cpu():
-    import torch, os
-    from simple_lama_inpainting.utils.util import download_model, LAMA_MODEL_URL
+    import torch, os, urllib.request
     model_dir = os.path.expanduser("~/.cache/simple_lama")
+    os.makedirs(model_dir, exist_ok=True)
     model_path = os.path.join(model_dir, "big-lama.pt")
     if os.path.exists(model_path) and os.path.getsize(model_path) < 10_000_000:
         os.remove(model_path)
     if not os.path.exists(model_path):
-        model_path = download_model(LAMA_MODEL_URL)
+        url = "https://github.com"
+        urllib.request.urlretrieve(url, model_path)
     model = torch.jit.load(model_path, map_location="cpu")
     model.eval()
     return model
