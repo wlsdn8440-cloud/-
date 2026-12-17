@@ -154,8 +154,8 @@ if st.session_state.get("proc"):
         st.video(st.session_state["ovp"])
     with open(st.session_state["ovp"], "rb") as f:
         st.download_button("📥 영상 다운로드 (MP4)", f.read(), "insta_reels.mp4", "video/mp4", type="primary")
-    else:
-    fi = proc_img(st.session_state["pi"], st.session_state["ht"], ts, st.session_state["py"], st.session_state["px"], st.session_state["dpt"], cur_fc, cur_cc)
-    buf = io.BytesIO()
-    fi.save(buf, format="JPEG", quality=95)
-    st.download_button("📥 고화질 완성 사진 다운로드 (JPG)", buf.getvalue(), "insta_post.jpg", "image/jpeg", type="primary")
+        else:
+            fi = proc_img(st.session_state["pi"], st.session_state["ht"], ts, st.session_state["py"], st.session_state["px"], st.session_state["dpt"], cur_fc, cur_cc)
+            buf = io.BytesIO()
+            fi.save(buf, format="JPEG", quality=95)
+            st.download_button("📥 고화질 완성 사진 다운로드 (JPG)", buf.getvalue(), "insta_post.jpg", "image/jpeg", type="primary")
