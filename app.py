@@ -80,7 +80,6 @@ def determine_colors(base_image, position, color_option):
     elif color_option == "핫핑크 포인트 (흰색 테두리)":
         return (255, 50, 130, 255), (255, 255, 255, 255)
     
-    # '자동 추천' 선택 시 자막 위치 영역의 평균 밝기 계산
     W, H = base_image.size
     if position == "상단 배치":
         crop_area = base_image.crop((int(W*0.1), int(H*0.08), int(W*0.9), int(H*0.28)))
@@ -92,7 +91,6 @@ def determine_colors(base_image, position, color_option):
     gray = crop_area.convert("L")
     avg_brightness = np.mean(np.array(gray))
     
-    # 배경이 밝으면(145 이상) 짙은 검은색 글씨 + 흰색 외곽선, 어두우면 흰색 글씨 + 검은색 외곽선
     if avg_brightness > 145:
         return (15, 15, 15, 255), (255, 255, 255, 255)
     else:
@@ -104,7 +102,6 @@ def create_text_overlay(base_image, hooking_text, target_size, position, font_ch
     overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
     
-    # 줄바꿈 정리 (최대 2~3줄)
     lines = []
     for raw_line in hooking_text.split("\n"):
         cleaned = raw_line.strip()
@@ -117,7 +114,6 @@ def create_text_overlay(base_image, hooking_text, target_size, position, font_ch
 
     font_path = get_font_path(font_choice)
     
-    # 이미지 가로폭의 86%를 꽉 채우도록 최적의 폰트 크기 자동 탐색
     target_text_width = W * 0.86
     optimal_font_size = 50
     for test_size in range(130, 35, -2):
@@ -129,7 +125,7 @@ def create_text_overlay(base_image, hooking_text, target_size, position, font_ch
             
     font = ImageFont.truetype(font_path, optimal_font_size) if font_path else ImageFont.load_default()
     line_spacing = int(optimal_font_size * 0.25)
-    stroke_w = max(4, int(optimal_font_size * 0.08)) # 글자 크기에 비례한 굵은 외곽선
+    stroke_w = max(4, int(optimal_font_size * 0.08))
     
     bbox = draw.multiline_textbbox((0, 0), final_text, font=font, spacing=line_spacing, align="center", stroke_width=stroke_w)
     text_w = bbox[2] - bbox[0]
@@ -145,7 +141,6 @@ def create_text_overlay(base_image, hooking_text, target_size, position, font_ch
         
     fill_color, stroke_color = determine_colors(base_image, position, color_choice)
     
-    # 배경 박스 없이 선명한 외곽선(stroke)이 적용된 텍스트 그리기
     draw.multiline_text(
         (text_x, text_y),
         final_text,
@@ -255,3 +250,10 @@ if uploaded_file is not None:
                         contents=[st.session_state["preview_image"], prompt]
                     )
                     st.session_state["hooking_text"] = response.text.strip()
+                    st.session_state["processed"] = True
+                except Exception as e:
+                    st.error(f"AI 호출 중 오류가 발생했습니다: {e}")
+
+# 4. 결과 확인 및 렌더링
+if st.session_state.get("processed"):
+    st.divider()
