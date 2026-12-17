@@ -1,15 +1,16 @@
 import streamlit as st
 import streamlit.components.v1 as components
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 from google import genai
-from moviepy.editor import VideoFileClip
-import io, base64, json, tempfile
+from moviepy.editor import VideoFileClip, ImageClip, CompositeVideoClip
+import numpy as np
+import io, base64, json, tempfile, os, textwrap
 
 Image.ANTIALIAS = Image.Resampling.LANCZOS
 
 st.set_page_config(page_title="인스타/쓰레드 4종 후킹 에디터", page_icon="✨", layout="wide")
 st.title("✨ 인스타/쓰레드 AI 4종 후킹 멘트 & 에디터")
-st.caption("글씨를 한 번 클릭하면 텍스트 수정창과 크기(pt) 툴바가 바로 열립니다. 모서리 점을 드래그해도 크기가 조절됩니다!")
+st.caption("사진은 JPG로, 동영상/움짤은 MP4로 고화질 추출됩니다. 글씨를 한 번 클릭하면 바로 수정할 수 있습니다!")
 
 GOOGLE_FONTS = {
     "1. 본고딕 굵게 (Noto Sans KR)": "Noto Sans KR", "2. 본명조 굵게 (Noto Serif KR)": "Noto Serif KR",
@@ -24,6 +25,7 @@ GOOGLE_FONTS = {
     "19. 고운돋움 (Gowun Dodum)": "Gowun Dodum", "20. 고운바탕 (Gowun Batang)": "Gowun Batang"
 }
 PT_SIZES = [12, 16, 20, 24, 28, 32, 36, 40, 48, 56, 64, 72, 80, 96, 110, 130, 150]
+N = "/usr/share/fonts/truetype/nanum/"
 
 with st.sidebar:
     st.header("⚙️ 기본 설정")
@@ -34,10 +36,45 @@ with st.sidebar:
 
 def get_size(o): return (1080, 1350) if "4:5" in o else ((1080, 1080) if "1:1" in o else (1080, 1920))
 
+def render_mp4_video(v_path, text_val, W, H, x_pct, y_pct, pt_val, f_label, t_col, s_col, b_col, fill_b, s_wid):
+    clip = VideoFileClip(v_path)
+    if clip.duration > 15: clip = clip.subclip(0, 15)
+    if (clip.w / clip.h) > (W / H):
+        c_res = clip.resize(height=H)
+        c_crop = c_res.crop(x1=(c_res.w - W)/2, x2=(c_res.w + W)/2)
+    else:
+        c_res = clip.resize(width=W)
+        c_crop = c_res.crop(y1=(c_res.h - H)/2, y2=(c_res.h + H)/2)
+
+    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(ov)
+    f_path = N + ("NanumMyeongjoBold.ttf" if "명조" in f_label else ("NanumPen.ttf" if "손글씨" in f_label or "펜" in f_label or "붓" in f_label else "NanumSquareRoundEB.ttf"))
+    px_sz = max(16, int(pt_val * 1.45))
+    font = ImageFont.truetype(f_path, px_sz) if os.path.exists(f_path) else ImageFont.load_default()
+    lines = [w for l in text_val.split("\n") if l.strip() for w in textwrap.wrap(l.strip(), width=16)][:4]
+    ft = "\n".join(lines)
+    if ft:
+        sp, sw = int(px_sz * 0.25), max(0, int(s_wid * 2))
+        bb = draw.multiline_textbbox((0, 0), ft, font=font, spacing=sp, align="center", stroke_width=sw)
+        tw, th = bb[2] - bb[0], bb[3] - bb[1]
+        tx = (W * (x_pct / 100.0)) - (tw / 2)
+        ty = (H * (y_pct / 100.0)) - (th / 2)
+        if fill_b:
+            draw.rectangle([tx - 24, ty - 16, tx + tw + 24, ty + th + 16], fill=b_col)
+        draw.multiline_text((tx, ty), ft, font=font, fill=t_col, spacing=sp, align="center", stroke_width=sw, stroke_fill=s_col)
+
+    fv = CompositeVideoClip([c_crop, ImageClip(np.array(ov)).set_duration(c_crop.duration)])
+    out_t = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4")
+    fv.write_videofile(out_t.name, codec="libx264", audio_codec="aac", fps=24, preset="ultrafast", logger=None)
+    clip.close(); fv.close()
+    with open(out_t.name, "rb") as f:
+        return f.read()
+
 def make_unified_editor(idx, is_vid, media_b64, text_val, W, H, disp_w, f_fam, f_pt, t_col, s_col, b_col, fill_b, s_wid):
     safe_text = json.dumps(text_val)
     font_url = f"https://googleapis.com{f_fam.replace(' ', '+')}:wght@400;700&display=swap"
     m_tag = f'<video id="bg_{idx}" src="data:video/mp4;base64,{media_b64}" autoplay loop muted playsinline style="display:none;"></video>' if is_vid else f'<img id="bg_{idx}" src="data:image/jpeg;base64,{media_b64}" style="display:none;">'
+    btn_html = '' if is_vid else f'<button class="dl-btn" onclick="expJpg_{idx}()">📥 #{idx+1} 사진 다운로드 (JPG)</button>'
     return f"""
     <!DOCTYPE html><html><head><meta charset="utf-8"><link href="{font_url}" rel="stylesheet"><style>
       body {{ margin:0; padding:0; display:flex; flex-direction:column; align-items:center; background:transparent; font-family:sans-serif; user-select:none; }}
@@ -50,7 +87,7 @@ def make_unified_editor(idx, is_vid, media_b64, text_val, W, H, disp_w, f_fam, f
       #ed_{idx} {{ position:absolute; display:none; background:rgba(0,0,0,0.65); color:{t_col}; border:none; outline:none; text-align:center; font-weight:bold; resize:none; overflow:hidden; z-index:5; line-height:1.25; padding:4px; box-sizing:border-box; }}
       .dl-btn {{ margin-top:8px; width:100%; background:#FF4B4B; color:#fff; border:none; padding:10px; border-radius:6px; font-size:13px; font-weight:bold; cursor:pointer; }}
       .dl-btn:hover {{ background:#E03E3E; }}
-      #st_{idx} {{ font-size:12px; color:#00E676; margin-top:4px; text-align:center; display:none; }}
+      #info_{idx} {{ font-size:11px; color:#AAA; margin-top:4px; text-align:center; }}
     </style></head><body>
       {m_tag}
       <div class="wrap">
@@ -64,15 +101,21 @@ def make_unified_editor(idx, is_vid, media_b64, text_val, W, H, disp_w, f_fam, f
         <canvas id="cv_{idx}" width="{W}" height="{H}"></canvas>
         <textarea id="ed_{idx}"></textarea>
       </div>
-      <button class="dl-btn" onclick="exp_{idx}()">{'📥 #' + str(idx+1) + ' 영상 다운로드 (WebM)' if is_vid else '📥 #' + str(idx+1) + ' 사진 다운로드 (JPG)'}</button>
-      <div id="st_{idx}">⏳ 영상 녹화 중... (영상 길이만큼 소요)</div>
+      {btn_html}
+      <div id="info_{idx}"></div>
       <script>
         (function() {{
-          const cv = document.getElementById('cv_{idx}'), ctx = cv.getContext('2d'), ed = document.getElementById('ed_{idx}'), tb = document.getElementById('tb_{idx}'), ptIn = document.getElementById('pt_{idx}');
+          const cv = document.getElementById('cv_{idx}'), ctx = cv.getContext('2d'), ed = document.getElementById('ed_{idx}'), tb = document.getElementById('tb_{idx}'), ptIn = document.getElementById('pt_{idx}'), info = document.getElementById('info_{idx}');
           const W = {W}, H = {H}, isVid = {'true' if is_vid else 'false'}, mEl = document.getElementById('bg_{idx}');
           let text = {safe_text}, box = {{ x: W*0.06, y: H*0.72, w: W*0.88, h: H*0.18 }}, curPt = {f_pt};
-          let sel = false, mode = null, sx = 0, sy = 0, oBox = null, recOn = false;
+          let sel = false, mode = null, sx = 0, sy = 0, oBox = null;
 
+          function updateInfo() {{
+            if (!isVid) return;
+            const xp = Math.round(((box.x + box.w/2)/W)*100);
+            const yp = Math.round(((box.y + box.h/2)/H)*100);
+            info.textContent = `현재 좌표: 가로 ${{xp}}% · 세로 ${{yp}}% · 크기 ${{curPt}}pt (아래 MP4 추출에 동일 입력)`;
+          }}
           function getPx() {{ return Math.max(16, curPt * 1.45); }}
           function syncEd() {{
             if (ed.style.display !== 'block') return;
@@ -81,12 +124,8 @@ def make_unified_editor(idx, is_vid, media_b64, text_val, W, H, disp_w, f_fam, f
             ed.style.width = ((box.w-16)*sr)+'px'; ed.style.height = ((box.h-16)*sr)+'px';
             ed.style.fontSize = (getPx()*sr)+'px'; ed.style.fontFamily = `"{f_fam}", sans-serif`;
           }}
-          window.setPt_{idx} = function(v) {{
-            curPt = Math.max(10, Math.min(200, Number(v) || 10));
-            ptIn.value = curPt; syncEd(); if (!isVid) draw();
-          }};
+          window.setPt_{idx} = function(v) {{ curPt = Math.max(10, Math.min(200, Number(v) || 10)); ptIn.value = curPt; syncEd(); updateInfo(); if (!isVid) draw(); }};
           window.chgPt_{idx} = function(d) {{ setPt_{idx}(curPt + d); }};
-
           function openEd() {{ ed.value = text; ed.style.display = 'block'; tb.style.display = 'flex'; syncEd(); ed.focus(); ed.select(); if (!isVid) draw(); }}
           function closeEd() {{ if (ed.style.display === 'block') {{ text = ed.value; ed.style.display = 'none'; }} tb.style.display = 'none'; sel = false; if (!isVid) draw(); }}
 
@@ -112,7 +151,7 @@ def make_unified_editor(idx, is_vid, media_b64, text_val, W, H, disp_w, f_fam, f
                 ctx.fillText(l, box.x+box.w/2, ty);
               }});
             }}
-            if (sel && !hide && !recOn) {{
+            if (sel && !hide) {{
               ctx.save(); ctx.strokeStyle = '#00A8FF'; ctx.lineWidth = 5; ctx.setLineDash([12, 8]);
               ctx.strokeRect(box.x, box.y, box.w, box.h); ctx.setLineDash([]);
               const hs = 28, pts = [[box.x,box.y],[box.x+box.w/2,box.y],[box.x+box.w,box.y],[box.x,box.y+box.h/2],[box.x+box.w,box.y+box.h/2],[box.x,box.y+box.h],[box.x+box.w/2,box.y+box.h],[box.x+box.w,box.y+box.h]];
@@ -121,8 +160,9 @@ def make_unified_editor(idx, is_vid, media_b64, text_val, W, H, disp_w, f_fam, f
             }}
           }}
 
-          if (isVid) {{ mEl.play().catch(()=>{{}}); (function loop() {{ draw(recOn); requestAnimationFrame(loop); }})(); }}
+          if (isVid) {{ mEl.play().catch(()=>{{}}); (function loop() {{ draw(); requestAnimationFrame(loop); }})(); }}
           else {{ mEl.onload = () => draw(); document.fonts.ready.then(() => draw()); }}
+          updateInfo();
 
           function pos(e) {{ const r = cv.getBoundingClientRect(); return {{ x: (e.clientX-r.left)*(W/r.width), y: (e.clientY-r.top)*(H/r.height) }}; }}
           function hit(p) {{
@@ -155,31 +195,14 @@ def make_unified_editor(idx, is_vid, media_b64, text_val, W, H, disp_w, f_fam, f
               curPt = Math.max(10, Math.min(200, Math.round(oBox.pt * (box.w / oBox.w))));
               ptIn.value = curPt;
             }}
-            syncEd(); if (!isVid) draw();
+            syncEd(); updateInfo(); if (!isVid) draw();
           }});
           window.addEventListener('mouseup', () => mode = null);
 
-          window.exp_{idx} = function() {{
-            closeEd();
-            if (!isVid) {{
-              draw(true);
-              const a = document.createElement('a'); a.download = 'insta_hook_{idx+1}.jpg'; a.href = cv.toDataURL('image/jpeg', 0.95); a.click();
-              draw(false);
-            }} else {{
-              if (recOn) return;
-              recOn = true; const stEl = document.getElementById('st_{idx}'); stEl.style.display = 'block';
-              mEl.currentTime = 0;
-              const rec = new MediaRecorder(cv.captureStream(30), {{ mimeType: 'video/webm;codecs=vp9' }});
-              const chunks = [];
-              rec.ondataavailable = e => {{ if (e.data.size > 0) chunks.push(e.data); }};
-              rec.onstop = () => {{
-                const a = document.createElement('a'); a.download = 'insta_reels_{idx+1}.webm';
-                a.href = URL.createObjectURL(new Blob(chunks, {{ type: 'video/webm' }})); a.click();
-                recOn = false; stEl.style.display = 'none';
-              }};
-              rec.start();
-              setTimeout(() => {{ if (rec.state === 'recording') rec.stop(); }}, Math.min((mEl.duration || 5)*1000, 15000));
-            }}
+          window.expJpg_{idx} = function() {{
+            closeEd(); draw(true);
+            const a = document.createElement('a'); a.download = 'insta_hook_{idx+1}.jpg'; a.href = cv.toDataURL('image/jpeg', 0.95); a.click();
+            draw(false);
           }};
         }})();
       </script>
@@ -192,7 +215,7 @@ if up:
     is_vid = ext in ["mp4", "mov", "gif"]
     if st.session_state.get("lf") != up.name:
         raw = up.read()
-        st.session_state.update({"proc": False, "lf": up.name, "is_vid": is_vid})
+        st.session_state.update({"proc": False, "lf": up.name, "is_vid": is_vid, "mp4_bytes": {}})
         if is_vid:
             tf = tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}")
             tf.write(raw)
@@ -201,17 +224,18 @@ if up:
             if ext == "gif":
                 mt = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4")
                 clip.write_videofile(mt.name, codec="libx264", fps=24, preset="ultrafast", logger=None)
+                st.session_state["vp"] = mt.name
                 with open(mt.name, "rb") as f:
                     st.session_state["mb64"] = base64.b64encode(f.read()).decode()
             else:
+                st.session_state["vp"] = tf.name
                 st.session_state["mb64"] = base64.b64encode(raw).decode()
             clip.close()
         else:
             im = Image.open(io.BytesIO(raw)).convert("RGB")
             st.session_state["pi"] = im
             b = io.BytesIO()
-            img_obj = im
-            img_obj.save(b, format="JPEG", quality=92)
+            im.save(b, format="JPEG", quality=92)
             st.session_state["mb64"] = base64.b64encode(b.getvalue()).decode()
 
     c1, c2, c3 = st.columns([1, 2, 2])
@@ -234,13 +258,13 @@ if up:
                         parts = [p.strip() for p in res.text.strip().split("|||") if p.strip()]
                         while len(parts) < 4:
                             parts.append("지금 확인 안 하면\n진짜 후회할 장면!")
-                        st.session_state.update({"hooks": parts[:4], "proc": True})
+                        st.session_state.update({"hooks": parts[:4], "proc": True, "mp4_bytes": {}})
                     except Exception as e:
                         st.error(f"오류: {e}")
 
 if st.session_state.get("proc"):
     st.divider()
-    st.info("💡 **사용 팁:** 글씨를 **한 번 클릭**하면 전체 텍스트가 자동 선택되며 상단 **크기(pt) 숫자 조절창**이 열립니다. **모서리 점 드래그**로도 전체 폰트 크기를 조절할 수 있습니다!")
+    st.info("💡 **사용 팁:** 사진은 **JPG**로 즉시 저장되며, 동영상/움짤은 화면 위에서 위치를 확인한 뒤 아래 **MP4 추출 패널**에서 표준 **MP4**로 저장할 수 있습니다.")
     W, H = get_size(ratio_opt)
     dw = 340
     dh = int(dw * (H / W))
@@ -259,4 +283,18 @@ if st.session_state.get("proc"):
                 scs = r2b.color_picker("테두리", "#000000", key=f"sc_{idx}")
                 bcs = r2c.color_picker("배경색", "#000000", key=f"bc_{idx}")
                 fbs = st.checkbox("텍스트 배경 채우기", value=False, key=f"fb_{idx}")
-            components.html(make_unified_editor(idx, st.session_state["is_vid"], st.session_state["mb64"], st.session_state["hooks"][idx], W, H, dw, GOOGLE_FONTS[fs], pts, tcs, scs, bcs, fbs, sws), height=dh + 75)
+
+            components.html(make_unified_editor(idx, st.session_state["is_vid"], st.session_state["mb64"], st.session_state["hooks"][idx], W, H, dw, GOOGLE_FONTS[fs], pts, tcs, scs, bcs, fbs, sws), height=dh + (45 if st.session_state["is_vid"] else 65))
+
+            if st.session_state["is_vid"]:
+                with st.expander(f"🎬 #{idx+1} MP4 동영상 추출 설정", expanded=True):
+                    v_txt = st.text_area("최종 MP4 문구", value=st.session_state["hooks"][idx], height=62, key=f"vt_{idx}")
+                    vx_c, vy_c, vp_c = st.columns(3)
+                    vx = vx_c.number_input("가로%", 5, 95, 50, key=f"vx_{idx}")
+                    vy = vy_c.number_input("세로%", 5, 95, 81, key=f"vy_{idx}")
+                    vpt = vp_c.number_input("크기pt", 10, 200, pts, key=f"vpt_{idx}")
+                    if st.button(f"⚙️ #{idx+1} MP4 파일 만들기", key=f"mkmp4_{idx}", use_container_width=True):
+                        with st.spinner("MP4 변환 중..."):
+                            st.session_state["mp4_bytes"][idx] = render_mp4_video(st.session_state["vp"], v_txt, W, H, vx, vy, vpt, fs, tcs, scs, bcs, fbs, sws)
+                    if idx in st.session_state.get("mp4_bytes", {}):
+                        st.download_button(f"📥 #{idx+1} MP4 다운로드", data=st.session_state["mp4_bytes"][idx], file_name=f"insta_reels_{idx+1}.mp4", mime="video/mp4", type="primary", use_container_width=True, key=f"dlmp4_{idx}")
