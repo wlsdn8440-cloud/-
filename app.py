@@ -1,13 +1,14 @@
 import streamlit as st
 import streamlit.components.v1 as components
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 from google import genai
-from moviepy.editor import VideoFileClip
-import io, base64, json, tempfile
+from moviepy.editor import VideoFileClip, ImageClip, CompositeVideoClip
+import numpy as np
+import io, base64, json, tempfile, os, textwrap
 
 st.set_page_config(page_title="인스타/쓰레드 4종 후킹 에디터", page_icon="✨", layout="wide")
 st.title("✨ 인스타/쓰레드 AI 4종 후킹 멘트 & 에디터")
-st.caption("사진과 주제를 입력하면 AI가 1~4순위 맞춤형 후킹 멘트를 입힌 4가지 후보군을 만들어줍니다. 마음에 드는 후보를 직접 수정해 다운로드하세요!")
+st.caption("사진이나 움짤/짧은 영상을 올리면 AI가 1~4순위 맞춤형 후킹 멘트를 입힌 4가지 후보군을 만들어줍니다.")
 
 GOOGLE_FONTS = {
     "1. 본고딕 굵게 (Noto Sans KR)": "Noto Sans KR", "2. 본명조 굵게 (Noto Serif KR)": "Noto Serif KR",
@@ -22,6 +23,7 @@ GOOGLE_FONTS = {
     "19. 고운돋움 (Gowun Dodum)": "Gowun Dodum", "20. 고운바탕 (Gowun Batang)": "Gowun Batang"
 }
 PT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 32, 36, 40, 48, 56, 64, 72, 80, 96, 110, 130, 150]
+N = "/usr/share/fonts/truetype/nanum/"
 
 with st.sidebar:
     st.header("⚙️ 기본 설정")
@@ -48,6 +50,39 @@ with st.sidebar:
     stroke_width = st.slider("테두리 굵기", 0, 15, 6)
 
 def get_size(o): return (1080, 1350) if "4:5" in o else ((1080, 1080) if "1:1" in o else (1080, 1920))
+
+def render_video_hook(v_path, text_val, W, H, y_pct=80, pt_val=56):
+    clip = VideoFileClip(v_path)
+    if clip.duration > 15: clip = clip.subclip(0, 15)
+    if (clip.w / clip.h) > (W / H):
+        c_res = clip.resize(height=H)
+        c_crop = c_res.crop(x1=(c_res.w - W)/2, x2=(c_res.w + W)/2)
+    else:
+        c_res = clip.resize(width=W)
+        c_crop = c_res.crop(y1=(c_res.h - H)/2, y2=(c_res.h + H)/2)
+    
+    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(ov)
+    f_path = N + ("NanumMyeongjoBold.ttf" if "명조" in font_label or "Serif" in font_family else ("NanumPen.ttf" if "손글씨" in font_label or "Pen" in font_family else "NanumSquareRoundEB.ttf"))
+    px_sz = max(20, int(pt_val * 1.45))
+    font = ImageFont.truetype(f_path, px_sz) if os.path.exists(f_path) else ImageFont.load_default()
+    lines = [w for l in text_val.split("\n") if l.strip() for w in textwrap.wrap(l.strip(), width=15)][:3]
+    ft = "\n".join(lines)
+    if ft:
+        sp, sw = int(px_sz * 0.25), max(2, int(stroke_width * 2))
+        bb = draw.multiline_textbbox((0, 0), ft, font=font, spacing=sp, align=text_align, stroke_width=sw)
+        tw, th = bb[2] - bb[0], bb[3] - bb[1]
+        tx = (W - tw)/2 if text_align == "center" else (40 if text_align == "left" else W - tw - 40)
+        ty = (H * (y_pct / 100.0)) - (th / 2)
+        if fill_bg:
+            draw.rectangle([tx - 24, ty - 16, tx + tw + 24, ty + th + 16], fill=bg_box_color)
+        draw.multiline_text((tx, ty), ft, font=font, fill=text_color, spacing=sp, align=text_align, stroke_width=sw, stroke_fill=stroke_color)
+        
+    fv = CompositeVideoClip([c_crop, ImageClip(np.array(ov)).set_duration(c_crop.duration)])
+    out_t = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4")
+    fv.write_videofile(out_t.name, codec="libx264", audio_codec="aac", fps=24, preset="ultrafast", logger=None)
+    clip.close(); fv.close()
+    return out_t.name
 
 def make_editor_html(idx, b64_img, text_val, W, H, disp_w, disp_h):
     safe_text = json.dumps(text_val)
@@ -148,8 +183,6 @@ def make_editor_html(idx, b64_img, text_val, W, H, disp_w, disp_h):
               ed.value = text; ed.style.display = 'block'; draw(true); ed.focus();
             }}
           }});
-            }}
-          }});
           function finishEdit() {{ text = ed.value; ed.style.display = 'none'; selected = true; draw(); }}
           ed.addEventListener('keydown', e => {{ if (e.key === 'Escape') finishEdit(); }});
           window.saveImg_{idx} = function() {{
@@ -164,15 +197,16 @@ def make_editor_html(idx, b64_img, text_val, W, H, disp_w, disp_h):
     </body></html>
     """
 
-up = st.file_uploader("사진 또는 짧은 영상 업로드 (JPG, PNG, MP4, MOV)", type=["jpg", "jpeg", "png", "webp", "mp4", "mov"])
+up = st.file_uploader("사진 또는 움짤/짧은 영상 업로드 (JPG, PNG, GIF, MP4, MOV)", type=["jpg", "jpeg", "png", "webp", "gif", "mp4", "mov"])
 if up:
     ext = up.name.split(".")[-1].lower()
-    is_vid = ext in ["mp4", "mov"]
+    is_vid = ext in ["mp4", "mov", "gif"]
     if st.session_state.get("lf") != up.name:
-        st.session_state.update({"proc": False, "lf": up.name})
+        st.session_state.update({"proc": False, "lf": up.name, "is_vid": is_vid, "vid_paths": {}})
         if is_vid:
             tf = tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}")
             tf.write(up.read())
+            st.session_state["vp"] = tf.name
             clip = VideoFileClip(tf.name)
             st.session_state["pi"] = Image.fromarray(clip.get_frame(min(1.0, clip.duration / 2)))
             clip.close()
@@ -181,23 +215,26 @@ if up:
 
     col_top1, col_top2, col_top3 = st.columns([1, 2, 2])
     with col_top1:
-        st.image(st.session_state["pi"], caption="원본 사진", width=160)
+        if is_vid:
+            st.video(st.session_state["vp"])
+        else:
+            st.image(st.session_state["pi"], caption="원본 사진", width=160)
     with col_top2:
         topic_input = st.text_area(
-            "📝 사진 주제 / 핵심 키워드 입력",
-            placeholder="예: 20대 여자 데일리룩 코디 추천, 성수동 웨이팅 맛집, 다이어트 식단 꿀팁 등\n(비워두면 AI가 사진만 보고 추천합니다)",
+            "📝 사진/영상 주제 / 핵심 키워드 입력",
+            placeholder="예: 피부관리샵인데 마사지인지 고문인지, 성수동 웨이팅 맛집 등\n(비워두면 AI가 장면을 보고 추천합니다)",
             height=115
         )
     with col_top3:
-        st.markdown("#### 👇 주제와 사진에 맞는 1~4순위 멘트 생성")
+        st.markdown("#### 👇 주제와 장면에 맞는 1~4순위 멘트 생성")
         if st.button("🚀 AI 후킹 멘트 4순위 생성 및 4종 후보 비교하기", type="primary", use_container_width=True):
             if not api_key:
                 st.error("왼쪽 사이드바에 Gemini API 키를 입력하세요.")
             else:
-                with st.spinner("AI가 사진과 주제를 분석해 4가지 후킹 멘트를 생성 중입니다..."):
+                with st.spinner("AI가 장면을 분석해 4가지 후킹 멘트를 생성 중입니다..."):
                     try:
                         client = genai.Client(api_key=api_key)
-                        topic_guide = f"사용자가 입력한 게시물 핵심 주제/키워드: '{topic_input.strip()}'. 반드시 이 주제와 사진의 분위기를 결합해서 작성할 것." if topic_input.strip() else "사진의 시각적 분위기와 상황을 분석해서 작성할 것."
+                        topic_guide = f"사용자가 입력한 게시물 핵심 주제/키워드: '{topic_input.strip()}'. 반드시 이 주제와 장면의 분위기를 결합해서 작성할 것." if topic_input.strip() else "장면의 시각적 분위기와 상황을 분석해서 작성할 것."
                         prompt = (
                             f"첨부된 이미지를 분석해서 인스타그램과 쓰레드에서 스크롤을 멈추게 할 자극적이고 매력적인 2줄 후킹 문구 4세트를 한국어로 작성해줘. "
                             f"{topic_guide} "
@@ -209,26 +246,49 @@ if up:
                         parts = [p.strip() for p in res.text.strip().split("|||") if p.strip()]
                         while len(parts) < 4:
                             parts.append("지금 확인 안 하면\n진짜 후회할 장면!")
-                        st.session_state.update({"hooks": parts[:4], "proc": True})
+                        st.session_state.update({"hooks": parts[:4], "proc": True, "vid_paths": {}})
+
+                        if st.session_state["is_vid"]:
+                            W, H = get_size(ratio_opt)
+                            with st.spinner("움짤/영상 4종에 각각 다른 자막을 입혀 렌더링 중입니다... (약 15~30초 소요)"):
+                                for i in range(4):
+                                    st.session_state["vid_paths"][i] = render_video_hook(st.session_state["vp"], st.session_state["hooks"][i], W, H, 80, font_pt)
                     except Exception as e:
                         st.error(f"오류: {e}")
 
 if st.session_state.get("proc"):
     st.divider()
-    st.info("💡 **사용 팁:** 각 사진 위의 글씨를 **클릭해 드래그(이동)**하거나 **모서리 점으로 크기 조절**, **더블클릭해 직접 수정**할 수 있습니다.")
     W, H = get_size(ratio_opt)
-    disp_w = 340
-    disp_h = int(disp_w * (H / W))
-    
-    bg_img = ImageOps.fit(st.session_state["pi"], (W, H), method=Image.Resampling.LANCZOS).convert("RGB")
-    buf = io.BytesIO()
-    bg_img.save(buf, format="JPEG", quality=92)
-    b64_img = base64.b64encode(buf.getvalue()).decode()
-    
     ranks = ["🥇 1순위 (최고 자극/클릭)", "🥈 2순위 (반전/궁금증)", "🥉 3순위 (공감/감성)", "🏅 4순위 (직설/임팩트)"]
     cols = st.columns(4)
-    for idx in range(4):
-        with cols[idx]:
-            st.markdown(f"**{ranks[idx]}**")
-            html_code = make_editor_html(idx, b64_img, st.session_state["hooks"][idx], W, H, disp_w, disp_h)
-            components.html(html_code, height=disp_h + 65)
+
+    if st.session_state.get("is_vid"):
+        st.info("💡 **움짤/영상 모드:** 각 후보 아래에서 문구·위치·크기를 수정한 뒤 **[🔄 적용]** 버튼을 누르면 해당 영상에 즉시 반영됩니다.")
+        for idx in range(4):
+            with cols[idx]:
+                st.markdown(f"**{ranks[idx]}**")
+                st.video(st.session_state["vid_paths"][idx])
+                new_t = st.text_area(f"#{idx+1} 멘트 수정", value=st.session_state["hooks"][idx], height=68, key=f"vt_{idx}")
+                c_y, c_p = st.columns(2)
+                vy = c_y.slider("세로위치", 10, 90, 80, key=f"vy_{idx}")
+                vpt = c_p.slider("크기(pt)", 20, 120, font_pt, key=f"vp_{idx}")
+                if st.button(f"🔄 #{idx+1} 적용", key=f"vbtn_{idx}", use_container_width=True):
+                    with st.spinner("재렌더링 중..."):
+                        st.session_state["hooks"][idx] = new_t
+                        st.session_state["vid_paths"][idx] = render_video_hook(st.session_state["vp"], new_t, W, H, vy, vpt)
+                        st.rerun()
+                with open(st.session_state["vid_paths"][idx], "rb") as f:
+                    st.download_button(f"📥 #{idx+1} MP4 다운로드", f.read(), f"insta_reels_{idx+1}.mp4", "video/mp4", type="primary", use_container_width=True, key=f"vdl_{idx}")
+    else:
+        st.info("💡 **사진 모드:** 각 사진 위의 글씨를 **클릭해 드래그(이동)**하거나 **모서리 점으로 크기 조절**, **더블클릭해 직접 수정**할 수 있습니다.")
+        disp_w = 340
+        disp_h = int(disp_w * (H / W))
+        bg_img = ImageOps.fit(st.session_state["pi"], (W, H), method=Image.Resampling.LANCZOS).convert("RGB")
+        buf = io.BytesIO()
+        bg_img.save(buf, format="JPEG", quality=92)
+        b64_img = base64.b64encode(buf.getvalue()).decode()
+        for idx in range(4):
+            with cols[idx]:
+                st.markdown(f"**{ranks[idx]}**")
+                html_code = make_editor_html(idx, b64_img, st.session_state["hooks"][idx], W, H, disp_w, disp_h)
+                components.html(html_code, height=disp_h + 65)
