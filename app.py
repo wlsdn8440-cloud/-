@@ -24,7 +24,7 @@ GOOGLE_FONTS = {
     "17. 기랑해랑 (Kirang Haerang)": "Kirang Haerang", "18. 동글체 (Dongle)": "Dongle",
     "19. 고운돋움 (Gowun Dodum)": "Gowun Dodum", "20. 고운바탕 (Gowun Batang)": "Gowun Batang"
 }
-PT_SIZES = [12, 16, 20, 24, 28, 32, 36, 40, 48, 56, 64, 72, 80, 96, 110, 130, 150]
+PT_SIZES = [12, 16, 20, 24, 28, 32, 36, 40, 48, 56, 60, 64, 72, 80, 96, 110, 130, 150]
 N = "/usr/share/fonts/truetype/nanum/"
 
 with st.sidebar:
