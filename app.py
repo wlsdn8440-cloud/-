@@ -1,8 +1,13 @@
 import streamlit as st
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from google import genai
+from moviepy.editor import VideoFileClip, ImageClip, CompositeVideoClip
+import numpy as np
 import io
 import textwrap
+import tempfile
+import os
+import urllib.request
 
 # 1. 웹페이지 기본 설정
 st.set_page_config(page_title="인스타/쓰레드 자동 편집 콘솔", page_icon="✨", layout="centered")
@@ -46,10 +51,18 @@ def process_image(image, hooking_text, target_size, position):
     draw = ImageDraw.Draw(overlay)
     
     # 3) 폰트 로드 (GitHub에 올린 font.ttf 사용)
-    font_size = 54
-    try:
-        font = ImageFont.truetype("font.ttf", font_size)
-    except:
+    font_size = 56
+    font_paths = [
+        "/usr/share/fonts/truetype/nanum/NanumSquareRoundEB.ttf",
+        "/usr/share/fonts/truetype/nanum/NanumGothicBold.ttf",
+        "/usr/share/fonts/truetype/nanum/NanumBarunGothicBold.ttf"
+    ]
+    font = None
+    for path in font_paths:
+        if os.path.exists(path):
+            font = ImageFont.truetype(path, font_size)
+            break
+    if font is None:
         font = ImageFont.load_default()
     
     # 4) 긴 줄 자동 줄바꿈 처리
