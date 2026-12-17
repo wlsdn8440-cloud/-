@@ -40,16 +40,21 @@ with st.sidebar:
 
 def get_size(o): return (1080, 1350) if "4:5" in o else ((1080, 1080) if "1:1" in o else (1080, 1920))
 
+@st.cache_resource
+def load_lama_model():
+    from simple_lama_inpainting import SimpleLama
+    return SimpleLama()
+
 def clean_existing_text(client, orig_img):
-    """굵은 글씨의 안쪽 채움, 외곽선, 컬러 워터마크까지 정밀 분리해 찌꺼기 없이 복원"""
+    """Gemini Vision으로 문구/워터마크 영역을 찾고 AI 복원 모델(LaMa)로 원본처럼 자연스럽게 제거"""
     import cv2
     try:
         res = client.models.generate_content(
             model="gemini-3.5-flash-lite",
             contents=[
                 orig_img,
-                "이 사진에 얹혀진 기존 자막, 문구, 워터마크(@아이디 등), 낙서가 있는 영역의 바운딩 박스를 모두 찾아 JSON 배열로만 출력해. "
-                "형식: [[ymin, xmin, ymax, xmax], ...] (0~1000 정규화 좌표). 글자 테두리와 그림자까지 포함하도록 약간 여유 있게 잡을 것. 없으면 [] 출력."
+                "이 사진에 얹혀진 기존 자막, 문구, 워터마크(@아이디 등), 낙서가 있는 바운딩 박스를 모두 찾아 JSON 배열로만 출력해. "
+                "형식: [[ymin, xmin, ymax, xmax], ...] (0~1000 정규화 좌표). 없으면 [] 출력. 설명 금지."
             ]
         )
         raw_txt = res.text.strip().replace("```json", "").replace("```", "").strip()
@@ -57,50 +62,29 @@ def clean_existing_text(client, orig_img):
         if not boxes or not isinstance(boxes, list):
             return orig_img, False
 
-        img_np = np.array(orig_img.convert("RGB"))
-        lab = cv2.cvtColor(img_np, cv2.COLOR_RGB2LAB)
-        l_ch, a_ch, b_ch = cv2.split(lab)
-        H, W, _ = img_np.shape
-        fine_mask = np.zeros((H, W), dtype=np.uint8)
+        img_rgb = orig_img.convert("RGB")
+        W, H = img_rgb.size
+        mask = np.zeros((H, W), dtype=np.uint8)
+        pad_x, pad_y = int(W * 0.015), int(H * 0.015)
 
         for b in boxes:
             if len(b) == 4:
                 ymin, xmin, ymax, xmax = b
-                x1 = max(0, int((xmin / 1000.0) * W) - 6)
-                y1 = max(0, int((ymin / 1000.0) * H) - 6)
-                x2 = min(W, int((xmax / 1000.0) * W) + 6)
-                y2 = min(H, int((ymax / 1000.0) * H) + 6)
-                if x2 <= x1 or y2 <= y1:
-                    continue
+                x1 = max(0, int((xmin / 1000.0) * W) - pad_x)
+                y1 = max(0, int((ymin / 1000.0) * H) - pad_y)
+                x2 = min(W, int((xmax / 1000.0) * W) + pad_x)
+                y2 = min(H, int((ymax / 1000.0) * H) + pad_y)
+                if x2 > x1 and y2 > y1:
+                    cv2.rectangle(mask, (x1, y1), (x2, y2), 255, -1)
 
-                roi_l = l_ch[y1:y2, x1:x2]
-                roi_a = a_ch[y1:y2, x1:x2]
-
-                # 1) 밝기 대비(흰 글씨 + 검은 테두리)의 안쪽 면까지 잡기 위해 큰 커널(21x21) 사용
-                blur_l = cv2.GaussianBlur(roi_l, (21, 21), 0)
-                diff_l = cv2.absdiff(roi_l, blur_l)
-                _, mask_l = cv2.threshold(diff_l, 22, 255, cv2.THRESH_BINARY)
-
-                # 2) 컬러 워터마크(분홍/빨강 등 색상 튀는 글씨) 감지
-                blur_a = cv2.GaussianBlur(roi_a, (21, 21), 0)
-                diff_a = cv2.absdiff(roi_a, blur_a)
-                _, mask_a = cv2.threshold(diff_a, 14, 255, cv2.THRESH_BINARY)
-
-                combined = cv2.bitwise_or(mask_l, mask_a)
-                # 글자 내부의 미세한 구멍 메우기(Close) + 외곽선 잔여물 덮기(Dilate)
-                k_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-                k_dilate = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (4, 4))
-                combined = cv2.morphologyEx(combined, cv2.MORPH_CLOSE, k_close)
-                combined = cv2.dilate(combined, k_dilate, iterations=1)
-
-                fine_mask[y1:y2, x1:x2] = cv2.bitwise_or(fine_mask[y1:y2, x1:x2], combined)
-
-        if np.count_nonzero(fine_mask) == 0:
+        if np.count_nonzero(mask) == 0:
             return orig_img, False
 
-        cleaned_np = cv2.inpaint(img_np, fine_mask, inpaintRadius=3, flags=cv2.INPAINT_TELEA)
-        return Image.fromarray(cleaned_np), True
-    except Exception:
+        lama = load_lama_model()
+        cleaned_img = lama(img_rgb, Image.fromarray(mask))
+        return cleaned_img.convert("RGB"), True
+    except Exception as e:
+        st.warning(f"⚠️ AI 지우개 실행 중 안내: {e}")
         return orig_img, False
 
 def render_mp4_video(v_path, text_val, W, H, x_pct, y_pct, pt_val, f_label, t_col, s_col, b_col, fill_b, s_wid):
