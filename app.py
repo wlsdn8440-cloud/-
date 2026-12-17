@@ -44,7 +44,7 @@ def clean_existing_text(client, orig_img):
     """사진에 문구나 낙서가 있는 경우에만 배경을 해치지 않고 자연스럽게 제거"""
     try:
         check_res = client.models.generate_content(
-            model="gemini-2.5-flash",
+            model="gemini-3.5-flash-lite",
             contents=[orig_img, "이 사진에 사람이 추가한 자막, 텍스트, 문구, 스티커 글자, 또는 손글씨 낙서가 있나요? 제품 라벨이나 간판처럼 원래 사물에 인쇄된 작은 글씨가 아니라, 사진 위에 얹혀진 편집 문구나 낙서가 있다면 'YES', 없다면 'NO'라고만 딱 한 단어로 답하세요."]
         )
         if "YES" not in check_res.text.strip().upper():
@@ -303,7 +303,7 @@ if up:
                     try:
                         tg = f"핵심 주제: '{topic.strip()}'. 반드시 이 주제와 장면 분위기를 결합할 것." if topic.strip() else "장면 분위기를 분석할 것."
                         prompt = f"첨부된 이미지를 분석해 인스타/쓰레드에서 스크롤을 멈추게 할 자극적인 2줄 후킹 문구 4세트를 한국어로 작성해줘. {tg} 컨셉: {tone_opt}. 1순위(최고 어그로/호기심), 2순위(반전/궁금증), 3순위(공감/감성), 4순위(직설 팩트) 순으로 한 줄 13자 이내 딱 2줄씩 작성하고, 4세트는 반드시 '|||'로만 구분해 출력해. 번호/따옴표 금지."
-                        res = client.models.generate_content(model="gemini-2.5-flash", contents=[st.session_state["pi"], prompt])
+                        res = client.models.generate_content(model="gemini-3.5-flash-lite", contents=[st.session_state["pi"], prompt])
                         parts = [p.strip() for p in res.text.strip().split("|||") if p.strip()]
                         while len(parts) < 4:
                             parts.append("지금 확인 안 하면\n진짜 후회할 장면!")
