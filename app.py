@@ -1,16 +1,15 @@
 import streamlit as st
 import streamlit.components.v1 as components
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageOps
 from google import genai
-from moviepy.editor import VideoFileClip, ImageClip, CompositeVideoClip
-import numpy as np
-import io, base64, json, tempfile, os, textwrap
+from moviepy.editor import VideoFileClip
+import io, base64, json, tempfile
 
 Image.ANTIALIAS = Image.Resampling.LANCZOS
 
 st.set_page_config(page_title="인스타/쓰레드 4종 후킹 에디터", page_icon="✨", layout="wide")
 st.title("✨ 인스타/쓰레드 AI 4종 후킹 멘트 & 에디터")
-st.caption("사진이나 움짤/짧은 영상을 올리면 AI가 1~4순위 후킹 멘트를 입힌 4가지 후보군을 만들어줍니다. 각 화면 위에서 마우스로 직접 수정하세요!")
+st.caption("글씨를 한 번 클릭하면 텍스트 수정창과 크기(pt) 툴바가 바로 열립니다. 모서리 점을 드래그해도 크기가 조절됩니다!")
 
 GOOGLE_FONTS = {
     "1. 본고딕 굵게 (Noto Sans KR)": "Noto Sans KR", "2. 본명조 굵게 (Noto Serif KR)": "Noto Serif KR",
@@ -24,8 +23,7 @@ GOOGLE_FONTS = {
     "17. 기랑해랑 (Kirang Haerang)": "Kirang Haerang", "18. 동글체 (Dongle)": "Dongle",
     "19. 고운돋움 (Gowun Dodum)": "Gowun Dodum", "20. 고운바탕 (Gowun Batang)": "Gowun Batang"
 }
-PT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 32, 36, 40, 48, 56, 64, 72, 80, 96, 110, 130, 150]
-N = "/usr/share/fonts/truetype/nanum/"
+PT_SIZES = [12, 16, 20, 24, 28, 32, 36, 40, 48, 56, 64, 72, 80, 96, 110, 130, 150]
 
 with st.sidebar:
     st.header("⚙️ 기본 설정")
@@ -36,154 +34,151 @@ with st.sidebar:
 
 def get_size(o): return (1080, 1350) if "4:5" in o else ((1080, 1080) if "1:1" in o else (1080, 1920))
 
-def make_unified_editor(idx, is_vid, media_b64, text_val, W, H, disp_w, disp_h, f_fam, f_pt, t_col, s_col, b_col, fill_b, s_wid):
+def make_unified_editor(idx, is_vid, media_b64, text_val, W, H, disp_w, f_fam, f_pt, t_col, s_col, b_col, fill_b, s_wid):
     safe_text = json.dumps(text_val)
     font_url = f"https://googleapis.com{f_fam.replace(' ', '+')}:wght@400;700&display=swap"
-    media_tag = f'<video id="bgv_{idx}" src="data:video/mp4;base64,{media_b64}" autoplay loop muted playsinline style="display:none;"></video>' if is_vid else f'<img id="bgi_{idx}" src="data:image/jpeg;base64,{media_b64}" style="display:none;">'
-    
+    m_tag = f'<video id="bg_{idx}" src="data:video/mp4;base64,{media_b64}" autoplay loop muted playsinline style="display:none;"></video>' if is_vid else f'<img id="bg_{idx}" src="data:image/jpeg;base64,{media_b64}" style="display:none;">'
     return f"""
-    <!DOCTYPE html><html><head><meta charset="utf-8">
-    <link href="{font_url}" rel="stylesheet">
-    <style>
+    <!DOCTYPE html><html><head><meta charset="utf-8"><link href="{font_url}" rel="stylesheet"><style>
       body {{ margin:0; padding:0; display:flex; flex-direction:column; align-items:center; background:transparent; font-family:sans-serif; user-select:none; }}
       .wrap {{ position:relative; width:100%; max-width:{disp_w}px; aspect-ratio:{W}/{H}; border:2px solid #8A2BE2; border-radius:8px; overflow:hidden; background:#111; }}
       canvas {{ display:block; width:100%; height:100%; cursor:default; }}
-      #ed_{idx} {{ position:absolute; display:none; background:rgba(0,0,0,0.82); color:{t_col}; border:2px dashed #00A8FF; outline:none; text-align:center; font-weight:bold; resize:none; overflow:hidden; z-index:10; line-height:1.25; padding:4px; }}
-      .btn-bar {{ margin-top:8px; width:100%; }}
-      button {{ width:100%; background:#FF4B4B; color:#fff; border:none; padding:10px; border-radius:6px; font-size:13px; font-weight:bold; cursor:pointer; }}
-      button:hover {{ background:#E03E3E; }}
-      #status_{idx} {{ font-size:12px; color:#00E676; margin-top:4px; text-align:center; display:none; }}
+      #tb_{idx} {{ position:absolute; display:none; top:8px; left:50%; transform:translateX(-50%); background:rgba(20,20,25,0.92); border:1px solid #00A8FF; border-radius:20px; padding:4px 10px; z-index:20; align-items:center; gap:6px; box-shadow:0 4px 12px rgba(0,0,0,0.5); }}
+      #tb_{idx} button {{ width:24px; height:24px; padding:0; background:#333; color:#fff; border:none; border-radius:50%; font-size:14px; cursor:pointer; }}
+      #tb_{idx} button:hover {{ background:#00A8FF; }}
+      #pt_{idx} {{ width:48px; background:#222; color:#fff; border:1px solid #555; border-radius:4px; text-align:center; font-size:13px; font-weight:bold; padding:2px; }}
+      #ed_{idx} {{ position:absolute; display:none; background:rgba(0,0,0,0.65); color:{t_col}; border:none; outline:none; text-align:center; font-weight:bold; resize:none; overflow:hidden; z-index:5; line-height:1.25; padding:4px; box-sizing:border-box; }}
+      .dl-btn {{ margin-top:8px; width:100%; background:#FF4B4B; color:#fff; border:none; padding:10px; border-radius:6px; font-size:13px; font-weight:bold; cursor:pointer; }}
+      .dl-btn:hover {{ background:#E03E3E; }}
+      #st_{idx} {{ font-size:12px; color:#00E676; margin-top:4px; text-align:center; display:none; }}
     </style></head><body>
-      {media_tag}
+      {m_tag}
       <div class="wrap">
+        <div id="tb_{idx}">
+          <span style="color:#aaa;font-size:11px;">크기</span>
+          <button onclick="chgPt_{idx}(-4)">-</button>
+          <input id="pt_{idx}" type="number" min="10" max="200" value="{f_pt}" oninput="setPt_{idx}(this.value)">
+          <span style="color:#aaa;font-size:11px;">pt</span>
+          <button onclick="chgPt_{idx}(4)">+</button>
+        </div>
         <canvas id="cv_{idx}" width="{W}" height="{H}"></canvas>
         <textarea id="ed_{idx}"></textarea>
       </div>
-      <div class="btn-bar">
-        <button id="dlbtn_{idx}" onclick="exportMedia_{idx}()">{'📥 #' + str(idx+1) + ' 편집된 영상 저장 (WebM/MP4)' if is_vid else '📥 #' + str(idx+1) + ' 고화질 사진 다운로드 (JPG)'}</button>
-        <div id="status_{idx}">⏳ 영상 녹화/렌더링 중... (영상 길이만큼 소요)</div>
-      </div>
+      <button class="dl-btn" onclick="exp_{idx}()">{'📥 #' + str(idx+1) + ' 영상 다운로드 (WebM)' if is_vid else '📥 #' + str(idx+1) + ' 사진 다운로드 (JPG)'}</button>
+      <div id="st_{idx}">⏳ 영상 녹화 중... (영상 길이만큼 소요)</div>
       <script>
         (function() {{
-          const cv = document.getElementById('cv_{idx}'), ctx = cv.getContext('2d'), ed = document.getElementById('ed_{idx}');
-          const W = {W}, H = {H}, isVid = {'true' if is_vid else 'false'};
-          const mediaEl = document.getElementById(isVid ? 'bgv_{idx}' : 'bgi_{idx}');
-          let text = {safe_text}, box = {{ x: W*0.06, y: H*0.72, w: W*0.88, h: H*0.18 }};
-          let selected = false, mode = null, startX = 0, startY = 0, origBox = null, userScale = 1.0, recording = false;
+          const cv = document.getElementById('cv_{idx}'), ctx = cv.getContext('2d'), ed = document.getElementById('ed_{idx}'), tb = document.getElementById('tb_{idx}'), ptIn = document.getElementById('pt_{idx}');
+          const W = {W}, H = {H}, isVid = {'true' if is_vid else 'false'}, mEl = document.getElementById('bg_{idx}');
+          let text = {safe_text}, box = {{ x: W*0.06, y: H*0.72, w: W*0.88, h: H*0.18 }}, curPt = {f_pt};
+          let sel = false, mode = null, sx = 0, sy = 0, oBox = null, recOn = false;
 
-          function getFontSize() {{
-            const lines = text.split('\\n');
-            const maxLen = Math.max(...lines.map(l => l.length), 1);
-            const maxFit = (box.w * 0.94) / (maxLen * 0.92);
-            return Math.max(18, Math.min({f_pt} * 1.45 * userScale, maxFit));
+          function getPx() {{ return Math.max(16, curPt * 1.45); }}
+          function syncEd() {{
+            if (ed.style.display !== 'block') return;
+            const sr = cv.getBoundingClientRect().width / W;
+            ed.style.left = ((box.x+8)*sr)+'px'; ed.style.top = ((box.y+8)*sr)+'px';
+            ed.style.width = ((box.w-16)*sr)+'px'; ed.style.height = ((box.h-16)*sr)+'px';
+            ed.style.fontSize = (getPx()*sr)+'px'; ed.style.fontFamily = `"{f_fam}", sans-serif`;
           }}
+          window.setPt_{idx} = function(v) {{
+            curPt = Math.max(10, Math.min(200, Number(v) || 10));
+            ptIn.value = curPt; syncEd(); if (!isVid) draw();
+          }};
+          window.chgPt_{idx} = function(d) {{ setPt_{idx}(curPt + d); }};
 
-          function drawMediaCover() {{
-            const mw = isVid ? mediaEl.videoWidth : mediaEl.naturalWidth;
-            const mh = isVid ? mediaEl.videoHeight : mediaEl.naturalHeight;
-            if (!mw || !mh) return;
-            const targetR = W / H, mediaR = mw / mh;
-            let sx = 0, sy = 0, sw = mw, sh = mh;
-            if (mediaR > targetR) {{ sw = mh * targetR; sx = (mw - sw) / 2; }}
-            else {{ sh = mw / targetR; sy = (mh - sh) / 2; }}
-            ctx.drawImage(mediaEl, sx, sy, sw, sh, 0, 0, W, H);
-          }}
+          function openEd() {{ ed.value = text; ed.style.display = 'block'; tb.style.display = 'flex'; syncEd(); ed.focus(); ed.select(); if (!isVid) draw(); }}
+          function closeEd() {{ if (ed.style.display === 'block') {{ text = ed.value; ed.style.display = 'none'; }} tb.style.display = 'none'; sel = false; if (!isVid) draw(); }}
 
-          function draw(hideBox=false) {{
+          function draw(hide=false) {{
             ctx.clearRect(0, 0, W, H);
-            drawMediaCover();
+            const mw = isVid ? mEl.videoWidth : mEl.naturalWidth, mh = isVid ? mEl.videoHeight : mEl.naturalHeight;
+            if (mw && mh) {{
+              const tr = W/H, mr = mw/mh;
+              let rx=0, ry=0, rw=mw, rh=mh;
+              if (mr > tr) {{ rw = mh*tr; rx = (mw-rw)/2; }} else {{ rh = mw/tr; ry = (mh-rh)/2; }}
+              ctx.drawImage(mEl, rx, ry, rw, rh, 0, 0, W, H);
+            }}
             if ({'true' if fill_b else 'false'}) {{ ctx.fillStyle = '{b_col}'; ctx.fillRect(box.x, box.y, box.w, box.h); }}
-            const fs = getFontSize();
-            ctx.font = `bold ${{fs}}px "{f_fam}", sans-serif`;
-            ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
-            ctx.lineWidth = {s_wid} * 2; ctx.strokeStyle = '{s_col}'; ctx.fillStyle = '{t_col}';
-            const lines = text.split('\\n'), lh = fs * 1.25, startTy = box.y + (box.h - lines.length * lh)/2 + lh/2;
-            lines.forEach((line, i) => {{
-              const ty = startTy + i * lh;
-              if ({s_wid} > 0) ctx.strokeText(line, box.x + box.w/2, ty);
-              ctx.fillText(line, box.x + box.w/2, ty);
-            }});
-            if (selected && !hideBox && !recording && ed.style.display !== 'block') {{
+            if (ed.style.display !== 'block') {{
+              const fs = getPx();
+              ctx.font = `bold ${{fs}}px "{f_fam}", sans-serif`;
+              ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+              ctx.lineWidth = {s_wid}*2; ctx.strokeStyle = '{s_col}'; ctx.fillStyle = '{t_col}';
+              const lines = text.split('\\n'), lh = fs*1.25, sty = box.y + (box.h - lines.length*lh)/2 + lh/2;
+              lines.forEach((l, i) => {{
+                const ty = sty + i*lh;
+                if ({s_wid} > 0) ctx.strokeText(l, box.x+box.w/2, ty);
+                ctx.fillText(l, box.x+box.w/2, ty);
+              }});
+            }}
+            if (sel && !hide && !recOn) {{
               ctx.save(); ctx.strokeStyle = '#00A8FF'; ctx.lineWidth = 5; ctx.setLineDash([12, 8]);
               ctx.strokeRect(box.x, box.y, box.w, box.h); ctx.setLineDash([]);
-              const hs = 26, pts = [[box.x,box.y],[box.x+box.w/2,box.y],[box.x+box.w,box.y],[box.x,box.y+box.h/2],[box.x+box.w,box.y+box.h/2],[box.x,box.y+box.h],[box.x+box.w/2,box.y+box.h],[box.x+box.w,box.y+box.h]];
+              const hs = 28, pts = [[box.x,box.y],[box.x+box.w/2,box.y],[box.x+box.w,box.y],[box.x,box.y+box.h/2],[box.x+box.w,box.y+box.h/2],[box.x,box.y+box.h],[box.x+box.w/2,box.y+box.h],[box.x+box.w,box.y+box.h]];
               pts.forEach(([px, py]) => {{ ctx.fillStyle = '#FFF'; ctx.fillRect(px-hs/2, py-hs/2, hs, hs); ctx.strokeRect(px-hs/2, py-hs/2, hs, hs); }});
               ctx.restore();
             }}
           }}
 
-          if (isVid) {{
-            mediaEl.play().catch(()=>{{}});
-            function loop() {{ draw(recording); requestAnimationFrame(loop); }}
-            requestAnimationFrame(loop);
-          }} else {{
-            mediaEl.onload = () => draw();
-            document.fonts.ready.then(() => draw());
-          }}
+          if (isVid) {{ mEl.play().catch(()=>{{}}); (function loop() {{ draw(recOn); requestAnimationFrame(loop); }})(); }}
+          else {{ mEl.onload = () => draw(); document.fonts.ready.then(() => draw()); }}
 
-          function getPos(e) {{ const r = cv.getBoundingClientRect(); return {{ x: (e.clientX - r.left)*(W/r.width), y: (e.clientY - r.top)*(H/r.height) }}; }}
-          function hitTest(p) {{
+          function pos(e) {{ const r = cv.getBoundingClientRect(); return {{ x: (e.clientX-r.left)*(W/r.width), y: (e.clientY-r.top)*(H/r.height) }}; }}
+          function hit(p) {{
             const hs = 45, hds = {{ nw:[box.x,box.y], n:[box.x+box.w/2,box.y], ne:[box.x+box.w,box.y], w:[box.x,box.y+box.h/2], e:[box.x+box.w,box.y+box.h/2], sw:[box.x,box.y+box.h], s:[box.x+box.w/2,box.y+box.h], se:[box.x+box.w,box.y+box.h] }};
             for (const [k, [hx, hy]] of Object.entries(hds)) if (Math.abs(p.x-hx)<=hs && Math.abs(p.y-hy)<=hs) return k;
             return (p.x>=box.x && p.x<=box.x+box.w && p.y>=box.y && p.y<=box.y+box.h) ? 'move' : null;
           }}
+
           cv.addEventListener('mousedown', e => {{
-            if (ed.style.display === 'block') finishEdit();
-            const p = getPos(e), hit = hitTest(p);
-            if (hit) {{ selected = true; mode = hit; startX = p.x; startY = p.y; origBox = {{...box}}; }} else selected = false;
+            const p = pos(e), h = hit(p);
+            if (h) {{
+              sel = true; mode = h; sx = p.x; sy = p.y; oBox = {{...box, pt: curPt}};
+              if (h === 'move' && ed.style.display !== 'block') openEd();
+            }} else closeEd();
             if (!isVid) draw();
           }});
+          ed.addEventListener('input', () => {{ text = ed.value; }});
+          ed.addEventListener('keydown', e => {{ if (e.key === 'Escape') closeEd(); }});
+
           window.addEventListener('mousemove', e => {{
-            const p = getPos(e);
-            if (!mode) {{ const h = hitTest(p); cv.style.cursor = h==='move'?'move':(h?'nwse-resize':'default'); return; }}
-            const dx = p.x - startX, dy = p.y - startY;
-            if (mode === 'move') {{ box.x = origBox.x + dx; box.y = origBox.y + dy; }}
+            const p = pos(e);
+            if (!mode) {{ const h = hit(p); cv.style.cursor = h==='move'?'move':(h?'nwse-resize':'default'); return; }}
+            const dx = p.x - sx, dy = p.y - sy;
+            if (mode === 'move') {{ box.x = oBox.x + dx; box.y = oBox.y + dy; }}
             else {{
-              if (mode.includes('e')) box.w = Math.max(120, origBox.w + dx);
-              if (mode.includes('s')) box.h = Math.max(80, origBox.h + dy);
-              if (mode.includes('w')) {{ const nw = Math.max(120, origBox.w - dx); box.x = origBox.x + (origBox.w - nw); box.w = nw; }}
-              if (mode.includes('n')) {{ const nh = Math.max(80, origBox.h - dy); box.y = origBox.y + (origBox.h - nh); box.h = nh; }}
-              userScale = box.w / (W * 0.88);
+              if (mode.includes('e')) box.w = Math.max(120, oBox.w + dx);
+              if (mode.includes('s')) box.h = Math.max(80, oBox.h + dy);
+              if (mode.includes('w')) {{ const nw = Math.max(120, oBox.w - dx); box.x = oBox.x + (oBox.w - nw); box.w = nw; }}
+              if (mode.includes('n')) {{ const nh = Math.max(80, oBox.h - dy); box.y = oBox.y + (oBox.h - nh); box.h = nh; }}
+              curPt = Math.max(10, Math.min(200, Math.round(oBox.pt * (box.w / oBox.w))));
+              ptIn.value = curPt;
             }}
-            if (!isVid) draw();
+            syncEd(); if (!isVid) draw();
           }});
           window.addEventListener('mouseup', () => mode = null);
-          cv.addEventListener('dblclick', e => {{
-            if (hitTest(getPos(e))) {{
-              const sr = cv.getBoundingClientRect().width / W;
-              ed.style.left = (box.x*sr)+'px'; ed.style.top = (box.y*sr)+'px'; ed.style.width = (box.w*sr)+'px'; ed.style.height = (box.h*sr)+'px';
-              ed.style.fontSize = (getFontSize()*sr)+'px'; ed.style.fontFamily = `"{f_fam}", sans-serif`;
-              ed.value = text; ed.style.display = 'block'; if (!isVid) draw(true); ed.focus();
-            }}
-          }});
-          function finishEdit() {{ text = ed.value; ed.style.display = 'none'; selected = true; if (!isVid) draw(); }}
-          ed.addEventListener('keydown', e => {{ if (e.key === 'Escape') finishEdit(); }});
 
-          window.exportMedia_{idx} = function() {{
-            if (ed.style.display === 'block') finishEdit();
+          window.exp_{idx} = function() {{
+            closeEd();
             if (!isVid) {{
               draw(true);
               const a = document.createElement('a'); a.download = 'insta_hook_{idx+1}.jpg'; a.href = cv.toDataURL('image/jpeg', 0.95); a.click();
               draw(false);
             }} else {{
-              if (recording) return;
-              recording = true;
-              const stEl = document.getElementById('status_{idx}');
-              stEl.style.display = 'block';
-              mediaEl.currentTime = 0;
-              const stream = cv.captureStream(30);
-              const rec = new MediaRecorder(stream, {{ mimeType: 'video/webm;codecs=vp9' }});
+              if (recOn) return;
+              recOn = true; const stEl = document.getElementById('st_{idx}'); stEl.style.display = 'block';
+              mEl.currentTime = 0;
+              const rec = new MediaRecorder(cv.captureStream(30), {{ mimeType: 'video/webm;codecs=vp9' }});
               const chunks = [];
               rec.ondataavailable = e => {{ if (e.data.size > 0) chunks.push(e.data); }};
               rec.onstop = () => {{
-                const blob = new Blob(chunks, {{ type: 'video/webm' }});
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement('a'); a.download = 'insta_reels_{idx+1}.webm'; a.href = url; a.click();
-                recording = false; stEl.style.display = 'none';
+                const a = document.createElement('a'); a.download = 'insta_reels_{idx+1}.webm';
+                a.href = URL.createObjectURL(new Blob(chunks, {{ type: 'video/webm' }})); a.click();
+                recOn = false; stEl.style.display = 'none';
               }};
               rec.start();
-              const durMs = Math.min((mediaEl.duration || 5) * 1000, 15000);
-              setTimeout(() => {{ if (rec.state === 'recording') rec.stop(); }}, durMs);
+              setTimeout(() => {{ if (rec.state === 'recording') rec.stop(); }}, Math.min((mEl.duration || 5)*1000, 15000));
             }}
           }};
         }})();
@@ -196,34 +191,35 @@ if up:
     ext = up.name.split(".")[-1].lower()
     is_vid = ext in ["mp4", "mov", "gif"]
     if st.session_state.get("lf") != up.name:
-        raw_bytes = up.read()
+        raw = up.read()
         st.session_state.update({"proc": False, "lf": up.name, "is_vid": is_vid})
         if is_vid:
             tf = tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}")
-            tf.write(raw_bytes)
+            tf.write(raw)
             clip = VideoFileClip(tf.name)
             st.session_state["pi"] = Image.fromarray(clip.get_frame(min(1.0, clip.duration / 2)))
             if ext == "gif":
-                mp4_t = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4")
-                clip.write_videofile(mp4_t.name, codec="libx264", fps=24, preset="ultrafast", logger=None)
-                with open(mp4_t.name, "rb") as f:
-                    st.session_state["media_b64"] = base64.b64encode(f.read()).decode()
+                mt = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4")
+                clip.write_videofile(mt.name, codec="libx264", fps=24, preset="ultrafast", logger=None)
+                with open(mt.name, "rb") as f:
+                    st.session_state["mb64"] = base64.b64encode(f.read()).decode()
             else:
-                st.session_state["media_b64"] = base64.b64encode(raw_bytes).decode()
+                st.session_state["mb64"] = base64.b64encode(raw).decode()
             clip.close()
         else:
-            img_obj = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
-            st.session_state["pi"] = img_obj
-            buf = io.BytesIO()
-            img_obj.save(buf, format="JPEG", quality=92)
-            st.session_state["media_b64"] = base64.b64encode(buf.getvalue()).decode()
+            im = Image.open(io.BytesIO(raw)).convert("RGB")
+            st.session_state["pi"] = im
+            b = io.BytesIO()
+            img_obj = im
+            img_obj.save(b, format="JPEG", quality=92)
+            st.session_state["mb64"] = base64.b64encode(b.getvalue()).decode()
 
-    col_top1, col_top2, col_top3 = st.columns([1, 2, 2])
-    with col_top1:
+    c1, c2, c3 = st.columns([1, 2, 2])
+    with c1:
         st.image(st.session_state["pi"], caption="업로드된 미디어", width=160)
-    with col_top2:
-        topic_input = st.text_area("📝 사진/영상 주제 / 핵심 키워드 입력", placeholder="예: 피부관리샵인데 마사지인지 고문인지, 성수동 맛집 등", height=115)
-    with col_top3:
+    with c2:
+        topic = st.text_area("📝 사진/영상 주제 / 핵심 키워드 입력", placeholder="예: 피부관리샵인데 마사지인지 고문인지, 성수동 맛집 등", height=115)
+    with c3:
         st.markdown("#### 👇 주제와 장면에 맞는 1~4순위 멘트 생성")
         if st.button("🚀 AI 후킹 멘트 4순위 생성 및 4종 에디터 열기", type="primary", use_container_width=True):
             if not api_key:
@@ -232,11 +228,8 @@ if up:
                 with st.spinner("AI가 장면을 분석해 4가지 후킹 멘트를 생성 중입니다..."):
                     try:
                         client = genai.Client(api_key=api_key)
-                        topic_guide = f"핵심 주제: '{topic_input.strip()}'. 반드시 이 주제와 장면 분위기를 결합할 것." if topic_input.strip() else "장면 분위기를 분석할 것."
-                        prompt = (
-                            f"첨부된 이미지를 분석해 인스타/쓰레드에서 스크롤을 멈추게 할 자극적인 2줄 후킹 문구 4세트를 한국어로 작성해줘. {topic_guide} 컨셉: {tone_opt}. "
-                            f"1순위(최고 어그로/호기심), 2순위(반전/궁금증), 3순위(공감/감성), 4순위(직설 팩트) 순으로 한 줄 13자 이내 딱 2줄씩 작성하고, 4세트는 반드시 '|||'로만 구분해 출력해. 번호/따옴표 금지."
-                        )
+                        tg = f"핵심 주제: '{topic.strip()}'. 반드시 이 주제와 장면 분위기를 결합할 것." if topic.strip() else "장면 분위기를 분석할 것."
+                        prompt = f"첨부된 이미지를 분석해 인스타/쓰레드에서 스크롤을 멈추게 할 자극적인 2줄 후킹 문구 4세트를 한국어로 작성해줘. {tg} 컨셉: {tone_opt}. 1순위(최고 어그로/호기심), 2순위(반전/궁금증), 3순위(공감/감성), 4순위(직설 팩트) 순으로 한 줄 13자 이내 딱 2줄씩 작성하고, 4세트는 반드시 '|||'로만 구분해 출력해. 번호/따옴표 금지."
                         res = client.models.generate_content(model="gemini-3.5-flash-lite", contents=[st.session_state["pi"], prompt])
                         parts = [p.strip() for p in res.text.strip().split("|||") if p.strip()]
                         while len(parts) < 4:
@@ -247,30 +240,23 @@ if up:
 
 if st.session_state.get("proc"):
     st.divider()
-    st.info("💡 **사용 팁:** 각 화면 위 글씨를 **드래그(이동)**, **모서리 점(크기 조절)**, **더블클릭(글자 직접 수정)**하고 아래 개별 설정에서 각기 다른 폰트와 색상을 적용해 보세요!")
+    st.info("💡 **사용 팁:** 글씨를 **한 번 클릭**하면 전체 텍스트가 자동 선택되며 상단 **크기(pt) 숫자 조절창**이 열립니다. **모서리 점 드래그**로도 전체 폰트 크기를 조절할 수 있습니다!")
     W, H = get_size(ratio_opt)
-    disp_w = 340
-    disp_h = int(disp_w * (H / W))
+    dw = 340
+    dh = int(dw * (H / W))
     ranks = ["🥇 1순위 (최고 자극/클릭)", "🥈 2순위 (반전/궁금증)", "🥉 3순위 (공감/감성)", "🏅 4순위 (직설/임팩트)"]
     cols = st.columns(4)
-
     for idx in range(4):
         with cols[idx]:
             st.markdown(f"**{ranks[idx]}**")
             with st.expander(f"🎨 #{idx+1} 개별 폰트·크기·색상 설정", expanded=True):
-                f_sel = st.selectbox("폰트", list(GOOGLE_FONTS.keys()), key=f"f_{idx}")
-                r1_a, r1_b = st.columns(2)
-                pt_sel = r1_a.selectbox("크기(pt)", PT_SIZES, index=16, key=f"pt_{idx}")
-                sw_sel = r1_b.number_input("테두리굵기", 0, 15, 6, key=f"sw_{idx}")
-                r2_a, r2_b, r2_c = st.columns(3)
-                tc_sel = r2_a.color_picker("글자색", "#FFFFFF", key=f"tc_{idx}")
-                sc_sel = r2_b.color_picker("테두리", "#000000", key=f"sc_{idx}")
-                bc_sel = r2_c.color_picker("배경색", "#000000", key=f"bc_{idx}")
-                fb_sel = st.checkbox("텍스트 배경 채우기", value=False, key=f"fb_{idx}")
-
-            html_code = make_unified_editor(
-                idx, st.session_state["is_vid"], st.session_state["media_b64"],
-                st.session_state["hooks"][idx], W, H, disp_w, disp_h,
-                GOOGLE_FONTS[f_sel], pt_sel, tc_sel, sc_sel, bc_sel, fb_sel, sw_sel
-            )
-            components.html(html_code, height=disp_h + 75)
+                fs = st.selectbox("폰트", list(GOOGLE_FONTS.keys()), key=f"f_{idx}")
+                r1a, r1b = st.columns(2)
+                pts = r1a.selectbox("기본크기(pt)", PT_SIZES, index=9, key=f"pt_{idx}")
+                sws = r1b.number_input("테두리굵기", 0, 15, 6, key=f"sw_{idx}")
+                r2a, r2b, r2c = st.columns(3)
+                tcs = r2a.color_picker("글자색", "#FFFFFF", key=f"tc_{idx}")
+                scs = r2b.color_picker("테두리", "#000000", key=f"sc_{idx}")
+                bcs = r2c.color_picker("배경색", "#000000", key=f"bc_{idx}")
+                fbs = st.checkbox("텍스트 배경 채우기", value=False, key=f"fb_{idx}")
+            components.html(make_unified_editor(idx, st.session_state["is_vid"], st.session_state["mb64"], st.session_state["hooks"][idx], W, H, dw, GOOGLE_FONTS[fs], pts, tcs, scs, bcs, fbs, sws), height=dh + 75)
