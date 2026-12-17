@@ -2,12 +2,13 @@ import streamlit as st
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 from google import genai
 from moviepy.editor import VideoFileClip, ImageClip, CompositeVideoClip
+from streamlit_drawable_canvas import st_canvas
 import numpy as np
 import io, textwrap, tempfile, os
 
 st.set_page_config(page_title="인스타/쓰레드 자동 편집 콘솔", page_icon="✨", layout="centered")
 st.title("✨ 인스타/쓰레드 사진 & 릴스 자동 생성기")
-st.caption("사진/영상을 올리면 인스타 규격 자동 리사이징 + AI 2줄 후킹 자막을 무료로 합성합니다.")
+st.caption("사진 위 보라색 가이드 박스를 마우스로 드래그하거나 모서리를 잡아 크기와 위치를 자유롭게 조절하세요!")
 
 N, U, B, O = "/usr/share/fonts/truetype/nanum/", "/usr/share/fonts/truetype/unfonts-", "/usr/share/fonts/truetype/baekmuk/", "/usr/share/fonts/opentype/noto/"
 FONT_MAP = {
@@ -35,12 +36,10 @@ with st.sidebar:
     ratio_option = st.selectbox("출력 사이즈", ["4:5 세로형 피드 (1080x1350)", "9:16 릴스/쇼츠 (1080x1920)", "1:1 정사각형 피드 (1080x1080)"])
     tone_option = st.selectbox("AI 문구 스타일", ["궁금증 유발 (클릭 유도)", "감성적이고 따뜻한 톤", "핵심 정보 요약 (꿀팁형)"])
     st.divider()
-    st.header("🎨 자막 디자인 & 위치 조절")
+    st.header("🎨 자막 디자인 설정")
     font_choice = st.selectbox("폰트 스타일 (30종)", list(FONT_MAP.keys()))
     color_choice = st.selectbox("폰트 색상", ["자동 추천 (배경 밝기 분석)", "순백색 (검은 테두리)", "시선강탈 노랑 (검은 테두리)", "딥블랙 (흰색 테두리)", "핫핑크 포인트 (흰색 테두리)"])
-    font_pt = st.slider("폰트 크기 조절 (pt)", min_value=1, max_value=100, value=75, step=1)
-    pos_y_pct = st.slider("세로(위/아래) 위치 (%)", min_value=5, max_value=95, value=82, step=1)
-    pos_x_pct = st.slider("가로(좌/우) 위치 (%)", min_value=10, max_value=90, value=50, step=1)
+    font_pt = st.slider("폰트 기본 크기 (pt)", min_value=1, max_value=100, value=75, step=1)
 
 def get_target_size(opt):
     return (1080, 1350) if "4:5" in opt else ((1080, 1080) if "1:1" in opt else (1080, 1920))
@@ -133,22 +132,47 @@ if uploaded_file is not None:
 
 if st.session_state.get("processed"):
     st.divider()
-    st.subheader("✏️ AI 추천 문구 확인 및 수정")
-    edited_text = st.text_area("문구를 수정하거나 왼쪽에서 크기·위치를 조절하면 즉시 반영됩니다.", value=st.session_state["hooking_text"], height=80)
+    st.subheader("✏️ 1. 텍스트 수정 & 2. 마우스로 위치/크기 직접 조절")
+    edited_text = st.text_area("문구를 수정하면 아래 편집창과 최종 결과물에 즉시 반영됩니다.", value=st.session_state["hooking_text"], height=75)
     t_size = get_target_size(ratio_option)
-    if is_vid:
-        if st.button("🎬 설정된 디자인으로 릴스/쇼츠 영상 렌더링하기", type="primary") or "video_rendered" not in st.session_state:
-            with st.spinner("영상을 인스타 규격으로 자르고 자막을 입히는 중입니다... (약 15~30초 소요)"):
-                st.session_state["out_video_path"] = process_video(st.session_state["temp_video_path"], st.session_state["preview_image"], edited_text, t_size, pos_y_pct, pos_x_pct, font_pt, font_choice, color_choice)
-                st.session_state["video_rendered"] = True
-        st.subheader("✅ 완성된 릴스/쇼츠 영상")
-        st.video(st.session_state["out_video_path"])
-        with open(st.session_state["out_video_path"], "rb") as f:
-            st.download_button("📥 완성된 영상 다운로드 (MP4)", data=f.read(), file_name="insta_reels_edited.mp4", mime="video/mp4", type="primary")
-    else:
-        final_img = process_image(st.session_state["preview_image"], edited_text, t_size, pos_y_pct, pos_x_pct, font_pt, font_choice, color_choice)
-        st.subheader("✅ 완성된 인스타그램 게시물")
-        st.image(final_img, use_container_width=True)
-        buf = io.BytesIO()
-        final_img.save(buf, format="JPEG", quality=95)
-        st.download_button("📥 완성된 사진 다운로드 (JPG)", data=buf.getvalue(), file_name="insta_edited_post.jpg", mime="image/jpeg", type="primary")
+    
+    # 인터랙티브 캔버스 설정 (마우스로 사각형 클릭 후 이동 및 모서리 크기 조절)
+    canvas_w = 420
+    canvas_h = int(canvas_w * (t_size[1] / t_size[0]))
+    bg_resized = ImageOps.fit(st.session_state["preview_image"], (canvas_w, canvas_h), method=Image.Resampling.LANCZOS)
+    
+    init_w, init_h = canvas_w * 0.86, canvas_h * 0.22
+    init_left, init_top = (canvas_w - init_w) / 2, canvas_h * 0.72
+    initial_drawing = {
+        "version": "4.4.0",
+        "objects": [{
+            "type": "rect", "left": init_left, "top": init_top, "width": init_w, "height": init_h,
+            "fill": "rgba(138, 43, 226, 0.15)", "stroke": "#8A2BE2", "strokeWidth": 3,
+            "cornerColor": "#8A2BE2", "cornerSize": 12, "transparentCorners": False
+        }]
+    }
+    
+    col1, col2 = st.columns([1.1, 1])
+    with col1:
+        st.caption("🖱️ **조절 캔버스:** 보라색 사각형을 클릭해 드래그(이동)하거나 모서리 점을 잡아 늘리고 줄이세요.")
+        canvas_res = st_canvas(
+            fill_color="rgba(138, 43, 226, 0.15)",
+            stroke_width=3,
+            stroke_color="#8A2BE2",
+            background_image=bg_resized,
+            update_streamlit=True,
+            height=canvas_h,
+            width=canvas_w,
+            drawing_mode="transform",
+            initial_drawing=initial_drawing,
+            key=f"canvas_{ratio_option}"
+        )
+        
+    # 캔버스에서 조절된 위치와 크기 비율 계산
+    pos_x_pct, pos_y_pct, dynamic_pt = 50.0, 82.0, font_pt
+    if canvas_res.json_data is not None and len(canvas_res.json_data["objects"]) > 0:
+        obj = canvas_res.json_data["objects"][0]
+        cur_w = obj["width"] * obj.get("scaleX", 1.0)
+        cur_h = obj["height"] * obj.get("scaleY", 1.0)
+        center_x = obj["left"] + (cur_w / 2)
+        center_y = obj["top"] + (cur_h / 2)
