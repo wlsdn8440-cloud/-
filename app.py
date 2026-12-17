@@ -83,7 +83,7 @@ if up:
     ext = up.name.split(".")[-1].lower()
     is_vid = ext in ["mp4", "mov"]
     if st.session_state.get("lf") != up.name:
-        st.session_state.update({"proc": False, "lf": up.name})
+        st.session_state.update({"proc": False, "lf": up.name, "px": 50.0, "py": 82.0, "dpt": font_pt, "obj_cnt": 0})
         st.session_state.pop("vr", None)
         if is_vid:
             tf = tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}")
@@ -104,40 +104,40 @@ if up:
                 try:
                     client = genai.Client(api_key=api_key)
                     res = client.models.generate_content(model="gemini-3.5-flash-lite", contents=[st.session_state["pi"], f"인스타/쓰레드용 2줄 후킹 문구를 한국어로 작성. 스타일:{tone_opt}. 한줄 14자이내, 딱 2줄 줄바꿈, 순수 텍스트만 출력."])
-                    st.session_state.update({"ht": res.text.strip(), "proc": True})
+                    st.session_state.update({"ht": res.text.strip(), "proc": True, "px": 50.0, "py": 82.0, "dpt": font_pt})
                 except Exception as e:
                     st.error(f"오류: {e}")
 
 if st.session_state.get("proc"):
     st.divider()
-    et = st.text_area("문구 수정", value=st.session_state["ht"], height=75)
+    et = st.text_area("✏️ 문구 수정", value=st.session_state["ht"], height=75)
     ts = get_size(ratio_opt)
-    cw, ch = 380, int(380 * (ts[1] / ts[0]))
-    bg = ImageOps.fit(st.session_state["pi"], (cw, ch), method=Image.Resampling.LANCZOS)
-    c1, c2 = st.columns([1, 1])
-    with c1:
-        st.caption("🖱️ 사진 위 마우스 드래그로 자막 위치/크기 지정")
-        cr = st_canvas(fill_color="rgba(138,43,226,0.2)", stroke_width=3, stroke_color="#8A2BE2", background_image=bg, update_streamlit=True, height=ch, width=cw, drawing_mode="rect", key=f"c_{ratio_opt}")
-    px, py, dpt = 50.0, 82.0, font_pt
+    cw, ch = 540, int(540 * (ts[1] / ts[0]))
+    
+    st.caption("🖱️ **사진 위에서 마우스를 드래그해 보라색 네모 박스를 그리면** 그 위치와 크기에 맞춰 자막이 즉시 이동·확대됩니다!")
+    preview_bg = proc_img(st.session_state["pi"], et, (cw, ch), st.session_state["py"], st.session_state["px"], int(st.session_state["dpt"] * (cw / 1080)), font_choice, color_choice)
+    cr = st_canvas(fill_color="rgba(138,43,226,0.2)", stroke_width=3, stroke_color="#8A2BE2", background_image=preview_bg, update_streamlit=True, height=ch, width=cw, drawing_mode="rect", key=f"c_{ratio_opt}_{st.session_state.get('obj_cnt', 0)}")
+    
     if cr.json_data and len(cr.json_data["objects"]) > 0:
         o = cr.json_data["objects"][-1]
         w, h = o["width"] * o.get("scaleX", 1.0), o["height"] * o.get("scaleY", 1.0)
         if w > 15:
-            px, py = max(5.0, min(95.0, ((o["left"] + w/2)/cw)*100)), max(5.0, min(95.0, ((o["top"] + h/2)/ch)*100))
-            dpt = max(10, min(130, int(font_pt * (w / (cw * 0.86)))))
-    with c2:
-        st.caption("✅ 최종 결과물")
-        if is_vid:
-            if st.button("🎬 영상 렌더링", type="primary") or "vr" not in st.session_state:
-                with st.spinner("렌더링 중..."):
-                    st.session_state["ovp"] = proc_vid(st.session_state["vp"], st.session_state["pi"], et, ts, py, px, dpt, font_choice, color_choice)
-                    st.session_state["vr"] = True
-            st.video(st.session_state["ovp"])
-            with open(st.session_state["ovp"], "rb") as f:
-                st.download_button("📥 영상 다운로드 (MP4)", f.read(), "insta_reels.mp4", "video/mp4", type="primary")
-        else:
-            fi = proc_img(st.session_state["pi"], et, ts, py, px, dpt, font_choice, color_choice)
-            st.image(fi, use_container_width=True)
-            buf = io.BytesIO()
-            fi.save(buf, format="JPEG", quality=95)
-            st.download_button("📥 사진 다운로드 (JPG)", buf.getvalue(), "insta_post.jpg", "image/jpeg", type="primary")
+            st.session_state["px"] = max(5.0, min(95.0, ((o["left"] + w/2)/cw)*100))
+            st.session_state["py"] = max(5.0, min(95.0, ((o["top"] + h/2)/ch)*100))
+            st.session_state["dpt"] = max(10, min(140, int(font_pt * (w / (cw * 0.86)))))
+            st.session_state["obj_cnt"] = st.session_state.get("obj_cnt", 0) + 1
+            st.rerun()
+
+    if is_vid:
+        if st.button("🎬 지정된 위치/크기로 영상 렌더링", type="primary") or "vr" not in st.session_state:
+            with st.spinner("렌더링 중..."):
+                st.session_state["ovp"] = proc_vid(st.session_state["vp"], st.session_state["pi"], et, ts, st.session_state["py"], st.session_state["px"], st.session_state["dpt"], font_choice, color_choice)
+                st.session_state["vr"] = True
+        st.video(st.session_state["ovp"])
+        with open(st.session_state["ovp"], "rb") as f:
+            st.download_button("📥 영상 다운로드 (MP4)", f.read(), "insta_reels.mp4", "video/mp4", type="primary")
+    else:
+        fi = proc_img(st.session_state["pi"], et, ts, st.session_state["py"], st.session_state["px"], st.session_state["dpt"], font_choice, color_choice)
+        buf = io.BytesIO()
+        fi.save(buf, format="JPEG", quality=95)
+        st.download_button("📥 고화질 완성 사진 다운로드 (JPG)", buf.getvalue(), "insta_post.jpg", "image/jpeg", type="primary")
