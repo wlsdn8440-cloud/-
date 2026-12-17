@@ -113,9 +113,9 @@ if uploaded_file is not None:
             clip.close()
         else:
             st.session_state["preview_image"] = Image.open(uploaded_file)
-            if is_vid:
+        if is_vid:
             st.video(st.session_state["temp_video_path"])
-            else:
+        else:
             st.image(st.session_state["preview_image"], caption="업로드된 원본 사진", width=300)
 
 
